@@ -1,0 +1,445 @@
+using System;
+using System.IO;
+using System.Linq;
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace ARSolution
+{
+    /// <summary>
+    /// 展示ビューアーの管理操作。モデル切替とマーカー基準の位置補正を行える。
+    /// PINゲートは将来「隠しコマンド」経由の入室に置き換える前提で一時的に無効化してある
+    /// （<see cref="IsCorrectPin"/>はそのための下地として残置・現在は未使用）。
+    /// iOS PlayerではUnity scene assetを作れないため、「設定版」は選択モデルと補正値をJSONとして複製保存する。
+    /// </summary>
+    public class AdminViewerController : MonoBehaviour
+    {
+        private const float Millimetre = 0.001f;
+        private const float Centimetre = 0.01f;
+        private const float FineDegree = 0.1f;
+        private const float CoarseDegree = 1f;
+        private const float FineScale = 0.001f; // 0.1%
+        private const float CoarseScale = 0.01f; // 1%
+
+        private static readonly Color XAxisColor = new Color(0.55f, 0.16f, 0.16f, 0.55f);
+        private static readonly Color YAxisColor = new Color(0.16f, 0.45f, 0.18f, 0.55f);
+        private static readonly Color ZAxisColor = new Color(0.14f, 0.28f, 0.60f, 0.55f);
+
+        [SerializeField] private ObjectDetectionSpawner spawner;
+        [SerializeField, Tooltip("隠しコマンド移行後に使う想定。現在のUIからは参照されない。")]
+        private string administratorPin = "1234";
+
+        private GameObject _panel;
+        private Dropdown _modelDropdown;
+        private InputField _versionNameInput;
+        private Text _status;
+        private Text _offset;
+
+        private void Awake()
+        {
+            if (spawner == null) spawner = FindObjectOfType<ObjectDetectionSpawner>();
+            if (spawner == null)
+            {
+                Debug.LogError("[AdminViewer] ObjectDetectionSpawner が見つかりません。");
+                enabled = false;
+                return;
+            }
+            CreateUi();
+        }
+
+        private void Update()
+        {
+            if (_panel != null && _panel.activeSelf) UpdateOffsetLabel();
+        }
+
+        /// <summary>将来の隠しコマンド判定用。現在のUIからは呼ばれない。</summary>
+        public bool IsCorrectPin(string candidate) => candidate == administratorPin;
+
+        private void CreateUi()
+        {
+            var canvasObject = new GameObject("Administrator Viewer UI", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+            DontDestroyOnLoad(canvasObject);
+            var canvas = canvasObject.GetComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 100;
+            canvasObject.GetComponent<CanvasScaler>().uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            canvasObject.GetComponent<CanvasScaler>().referenceResolution = new Vector2(1920, 1080);
+
+            var openButton = CreateButton(canvasObject.transform, "管理者モード", new Vector2(-180, -80), new Vector2(320, 100));
+            openButton.GetComponent<RectTransform>().anchorMin = openButton.GetComponent<RectTransform>().anchorMax = new Vector2(1, 1);
+            openButton.onClick.AddListener(Open);
+
+            _panel = CreatePanel(canvasObject.transform);
+            CreatePanelContents(_panel.transform);
+            _panel.SetActive(false);
+        }
+
+        private void Open()
+        {
+            // PIN省略中: いずれ隠しコマンドに置き換えるまでの暫定措置。
+            _panel.SetActive(true);
+            _status.text = "管理者モード: モデルと位置を調整できます";
+            UpdateOffsetLabel();
+        }
+
+        private void Close()
+        {
+            _panel.SetActive(false);
+        }
+
+        private void SelectModel(string id)
+        {
+            _status.text = spawner.SelectModel(id) ? $"モデルを {id} に切り替えました" : "モデルの切替に失敗しました";
+            UpdateOffsetLabel();
+        }
+
+        private void Nudge(Vector3 amount)
+        {
+            spawner.NudgeLocalOffset(amount);
+            UpdateOffsetLabel();
+        }
+
+        private void NudgeRotation(Vector3 degrees)
+        {
+            spawner.NudgeLocalRotation(degrees);
+            UpdateOffsetLabel();
+        }
+
+        private void NudgeScale(float percentDelta)
+        {
+            spawner.NudgeUniformScale(percentDelta);
+            UpdateOffsetLabel();
+        }
+
+        private void SaveVersion()
+        {
+            var name = _versionNameInput.text.Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                _status.text = "設定版の名前を入力してください";
+                return;
+            }
+
+            try
+            {
+                var path = AdminConfigurationStore.Save(name, spawner.SelectedModelId, spawner.CaptureModelAdjustments());
+                _status.text = $"設定版を保存しました: {Path.GetFileName(path)}";
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception);
+                _status.text = "保存に失敗しました";
+            }
+        }
+
+        private void SetCurrentAsDefault()
+        {
+            spawner.SetCurrentAdjustmentAsDefaultForSelectedModel();
+            _status.text = $"{spawner.SelectedModelId} の初期値を現在位置に更新しました（このセッション中のみ有効）";
+            UpdateOffsetLabel();
+        }
+
+        private void UpdateOffsetLabel()
+        {
+            var offset = spawner.CurrentLocalOffset;
+            var rotation = spawner.CurrentLocalEulerRotation;
+            var scalePercent = spawner.CurrentScaleMultiplier * 100f;
+            _offset.text = $"モデル: {spawner.SelectedModelId}\n" +
+                           $"位置 [mm]  X {offset.x * 1000f:F1} / Y {offset.y * 1000f:F1} / Z {offset.z * 1000f:F1}\n" +
+                           $"角度 [°]  X {rotation.x:F1} / Y {rotation.y:F1} / Z {rotation.z:F1}　　拡縮 {scalePercent:F1}%";
+        }
+
+        private void CreatePanelContents(Transform parent)
+        {
+            _status = CreateText(parent, "Status", new Vector2(0, 560), new Vector2(1560, 60), 28);
+            _status.alignment = TextAnchor.MiddleCenter;
+
+            _offset = CreateText(parent, "Offset", new Vector2(0, 465), new Vector2(1560, 100), 26);
+            _offset.alignment = TextAnchor.MiddleCenter;
+
+            CreateText(parent, "ModelLabel", new Vector2(-700, 370), new Vector2(200, 60), 26).text = "対象モデル";
+            _modelDropdown = CreateModelDropdown(parent, new Vector2(0, 370), new Vector2(900, 70));
+
+            CreateText(parent, "ColumnHeaderPos", new Vector2(-390, 300), new Vector2(600, 40), 22).text = "位置（mm / cm）";
+            CreateText(parent, "ColumnHeaderRot", new Vector2(390, 300), new Vector2(600, 40), 22).text = "角度（0.1° / 1°）";
+
+            CreateAxisControls(parent, "X", Vector3.right, XAxisColor, 240);
+            CreateAxisControls(parent, "Y", Vector3.up, YAxisColor, 160);
+            CreateAxisControls(parent, "Z", Vector3.forward, ZAxisColor, 80);
+
+            CreateScaleControls(parent, 0);
+
+            _versionNameInput = CreateInput(parent, "設定版名", new Vector2(-360, -80), new Vector2(600, 65), "設定版名");
+            var save = CreateButton(parent, "設定版を保存", new Vector2(260, -80), new Vector2(300, 65));
+            save.onClick.AddListener(SaveVersion);
+
+            var setDefault = CreateButton(parent, "現在値をこのモデルの初期値にする", new Vector2(-400, -160), new Vector2(520, 65));
+            setDefault.onClick.AddListener(SetCurrentAsDefault);
+            var reset = CreateButton(parent, "選択モデルを初期位置へ", new Vector2(190, -160), new Vector2(360, 65));
+            reset.onClick.AddListener(() =>
+            {
+                spawner.ResetCurrentModelOffset();
+                spawner.ResetCurrentModelRotation();
+                spawner.ResetCurrentModelScale();
+                UpdateOffsetLabel();
+            });
+            var close = CreateButton(parent, "閉じる", new Vector2(650, -160), new Vector2(220, 65));
+            close.onClick.AddListener(Close);
+        }
+
+        private Dropdown CreateModelDropdown(Transform parent, Vector2 position, Vector2 size)
+        {
+            var dropdownObject = new GameObject("ModelDropdown", typeof(Image), typeof(Dropdown));
+            dropdownObject.transform.SetParent(parent, false);
+            var rect = dropdownObject.GetComponent<RectTransform>();
+            rect.anchoredPosition = position;
+            rect.sizeDelta = size;
+            dropdownObject.GetComponent<Image>().color = Color.white;
+            var dropdown = dropdownObject.GetComponent<Dropdown>();
+
+            var label = CreateText(dropdownObject.transform, "Label", Vector2.zero, size - new Vector2(60, 10), 28);
+            label.color = Color.black;
+            label.alignment = TextAnchor.MiddleLeft;
+            dropdown.captionText = label;
+
+            var template = new GameObject("Template", typeof(Image), typeof(ScrollRect));
+            template.transform.SetParent(dropdownObject.transform, false);
+            var templateRect = template.GetComponent<RectTransform>();
+            templateRect.pivot = new Vector2(0.5f, 1f);
+            templateRect.anchorMin = new Vector2(0, 0);
+            templateRect.anchorMax = new Vector2(1, 0);
+            templateRect.anchoredPosition = new Vector2(0, 2);
+            templateRect.sizeDelta = new Vector2(0, 320);
+            template.GetComponent<Image>().color = Color.white;
+
+            var viewport = new GameObject("Viewport", typeof(Image), typeof(Mask));
+            viewport.transform.SetParent(template.transform, false);
+            viewport.GetComponent<Image>().color = Color.white;
+            viewport.GetComponent<Mask>().showMaskGraphic = false;
+            var viewportRect = viewport.GetComponent<RectTransform>();
+            viewportRect.anchorMin = Vector2.zero;
+            viewportRect.anchorMax = Vector2.one;
+            viewportRect.sizeDelta = Vector2.zero;
+            viewportRect.pivot = new Vector2(0, 1);
+
+            var content = new GameObject("Content", typeof(RectTransform));
+            content.transform.SetParent(viewport.transform, false);
+            var contentRect = content.GetComponent<RectTransform>();
+            contentRect.anchorMin = new Vector2(0, 1);
+            contentRect.anchorMax = new Vector2(1, 1);
+            contentRect.pivot = new Vector2(0.5f, 1f);
+            contentRect.anchoredPosition = Vector2.zero;
+            contentRect.sizeDelta = new Vector2(0, 60);
+
+            var item = new GameObject("Item", typeof(Toggle));
+            item.transform.SetParent(content.transform, false);
+            var itemRect = item.GetComponent<RectTransform>();
+            itemRect.anchorMin = new Vector2(0, 0.5f);
+            itemRect.anchorMax = new Vector2(1, 0.5f);
+            itemRect.sizeDelta = new Vector2(0, 60);
+
+            var itemBackground = new GameObject("Item Background", typeof(Image));
+            itemBackground.transform.SetParent(item.transform, false);
+            var itemBgRect = itemBackground.GetComponent<RectTransform>();
+            itemBgRect.anchorMin = Vector2.zero;
+            itemBgRect.anchorMax = Vector2.one;
+            itemBgRect.sizeDelta = Vector2.zero;
+            itemBackground.GetComponent<Image>().color = new Color(0.9f, 0.9f, 0.9f, 1f);
+
+            var itemCheckmark = new GameObject("Item Checkmark", typeof(Image));
+            itemCheckmark.transform.SetParent(item.transform, false);
+            var checkRect = itemCheckmark.GetComponent<RectTransform>();
+            checkRect.anchorMin = new Vector2(0, 0.5f);
+            checkRect.anchorMax = new Vector2(0, 0.5f);
+            checkRect.sizeDelta = new Vector2(30, 30);
+            checkRect.anchoredPosition = new Vector2(20, 0);
+            itemCheckmark.GetComponent<Image>().color = new Color(0.2f, 0.6f, 0.9f, 1f);
+
+            var itemLabel = CreateText(item.transform, "Item Label", Vector2.zero, new Vector2(0, 60), 26);
+            var itemLabelRect = itemLabel.GetComponent<RectTransform>();
+            itemLabelRect.anchorMin = Vector2.zero;
+            itemLabelRect.anchorMax = Vector2.one;
+            itemLabelRect.offsetMin = new Vector2(40, 2);
+            itemLabelRect.offsetMax = new Vector2(-10, -2);
+            itemLabel.color = Color.black;
+            itemLabel.alignment = TextAnchor.MiddleLeft;
+
+            var toggle = item.GetComponent<Toggle>();
+            toggle.targetGraphic = itemBackground.GetComponent<Image>();
+            toggle.graphic = itemCheckmark.GetComponent<Image>();
+            toggle.isOn = true;
+
+            var scrollRect = template.GetComponent<ScrollRect>();
+            scrollRect.content = contentRect;
+            scrollRect.viewport = viewportRect;
+            scrollRect.horizontal = false;
+            scrollRect.vertical = true;
+            scrollRect.movementType = ScrollRect.MovementType.Clamped;
+
+            dropdown.itemText = itemLabel;
+            dropdown.template = templateRect;
+            template.SetActive(false);
+
+            dropdown.ClearOptions();
+            dropdown.AddOptions(spawner.ModelDefinitions
+                .Select(model => string.IsNullOrEmpty(model.label) ? model.id : model.label)
+                .ToList());
+            dropdown.onValueChanged.AddListener(index => SelectModel(spawner.ModelDefinitions[index].id));
+
+            return dropdown;
+        }
+
+        /// <summary>
+        /// 1行を左右半分に分割し、左半分に位置（mm/cm）、右半分に角度（0.1°/1°）の調整ボタンを並べる。
+        /// </summary>
+        private void CreateAxisControls(Transform parent, string axisName, Vector3 axis, Color rowColor, float y)
+        {
+            var strip = new GameObject($"AxisRow_{axisName}", typeof(Image));
+            strip.transform.SetParent(parent, false);
+            var stripRect = strip.GetComponent<RectTransform>();
+            stripRect.anchoredPosition = new Vector2(0, y);
+            stripRect.sizeDelta = new Vector2(1560, 80);
+            strip.GetComponent<Image>().color = rowColor;
+
+            var label = CreateText(parent, $"AxisLabel_{axisName}", new Vector2(-745, y), new Vector2(70, 70), 34);
+            label.alignment = TextAnchor.MiddleCenter;
+            label.text = axisName;
+            label.fontStyle = FontStyle.Bold;
+
+            // 位置（左半分）: -/+ の切り替わり目だけ他の間隔より広くあける
+            CreateNudgeButton(parent, "-1cm", new Vector2(-640, y), axis * -Centimetre);
+            CreateNudgeButton(parent, "-1mm", new Vector2(-485, y), axis * -Millimetre);
+            CreateNudgeButton(parent, "+1mm", new Vector2(-295, y), axis * Millimetre);
+            CreateNudgeButton(parent, "+1cm", new Vector2(-140, y), axis * Centimetre);
+
+            // 角度（右半分、位置ブロックとの間を大きくあける）
+            CreateRotateButton(parent, "-1°", new Vector2(140, y), axis * -CoarseDegree);
+            CreateRotateButton(parent, "-0.1°", new Vector2(295, y), axis * -FineDegree);
+            CreateRotateButton(parent, "+0.1°", new Vector2(485, y), axis * FineDegree);
+            CreateRotateButton(parent, "+1°", new Vector2(640, y), axis * CoarseDegree);
+        }
+
+        private void CreateNudgeButton(Transform parent, string label, Vector2 position, Vector3 amount)
+        {
+            var button = CreateButton(parent, label, position, new Vector2(130, 70));
+            button.onClick.AddListener(() => Nudge(amount));
+        }
+
+        private void CreateRotateButton(Transform parent, string label, Vector2 position, Vector3 degrees)
+        {
+            var button = CreateButton(parent, label, position, new Vector2(130, 70));
+            button.onClick.AddListener(() => NudgeRotation(degrees));
+        }
+
+        /// <summary>均一スケールの調整行。0.1%/1%単位で全軸同時に拡大縮小する。</summary>
+        private void CreateScaleControls(Transform parent, float y)
+        {
+            var strip = new GameObject("ScaleRow", typeof(Image));
+            strip.transform.SetParent(parent, false);
+            var stripRect = strip.GetComponent<RectTransform>();
+            stripRect.anchoredPosition = new Vector2(0, y);
+            stripRect.sizeDelta = new Vector2(1560, 80);
+            strip.GetComponent<Image>().color = new Color(0.4f, 0.32f, 0.08f, 0.55f);
+
+            var label = CreateText(parent, "ScaleLabel", new Vector2(-730, y), new Vector2(120, 70), 30);
+            label.alignment = TextAnchor.MiddleCenter;
+            label.text = "拡縮";
+            label.fontStyle = FontStyle.Bold;
+
+            CreateScaleButton(parent, "-1%", new Vector2(-380, y), -CoarseScale);
+            CreateScaleButton(parent, "-0.1%", new Vector2(-150, y), -FineScale);
+            CreateScaleButton(parent, "+0.1%", new Vector2(150, y), FineScale);
+            CreateScaleButton(parent, "+1%", new Vector2(380, y), CoarseScale);
+        }
+
+        private void CreateScaleButton(Transform parent, string label, Vector2 position, float percentDelta)
+        {
+            var button = CreateButton(parent, label, position, new Vector2(200, 70));
+            button.onClick.AddListener(() => NudgeScale(percentDelta));
+        }
+
+        private static GameObject CreatePanel(Transform parent)
+        {
+            var panel = new GameObject("Administrator Panel", typeof(Image));
+            panel.transform.SetParent(parent, false);
+            var rect = panel.GetComponent<RectTransform>();
+            rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+            rect.sizeDelta = new Vector2(1700, 1260);
+            panel.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.88f);
+            return panel;
+        }
+
+        private static Button CreateButton(Transform parent, string label, Vector2 position, Vector2 size)
+        {
+            var buttonObject = new GameObject(label, typeof(Image), typeof(Button));
+            buttonObject.transform.SetParent(parent, false);
+            var image = buttonObject.GetComponent<Image>();
+            image.color = new Color(0.16f, 0.36f, 0.62f, 1f);
+            var rect = buttonObject.GetComponent<RectTransform>();
+            rect.anchoredPosition = position;
+            rect.sizeDelta = size;
+            var text = CreateText(buttonObject.transform, "Label", Vector2.zero, size, 26);
+            text.text = label;
+            text.alignment = TextAnchor.MiddleCenter;
+            return buttonObject.GetComponent<Button>();
+        }
+
+        private static Text CreateText(Transform parent, string name, Vector2 position, Vector2 size, int fontSize)
+        {
+            var textObject = new GameObject(name, typeof(Text));
+            textObject.transform.SetParent(parent, false);
+            var rect = textObject.GetComponent<RectTransform>();
+            rect.anchoredPosition = position;
+            rect.sizeDelta = size;
+            var text = textObject.GetComponent<Text>();
+            text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            text.fontSize = fontSize;
+            text.color = Color.white;
+            return text;
+        }
+
+        private static InputField CreateInput(Transform parent, string name, Vector2 position, Vector2 size, string placeholder)
+        {
+            var inputObject = new GameObject(name, typeof(Image), typeof(InputField));
+            inputObject.transform.SetParent(parent, false);
+            inputObject.GetComponent<Image>().color = Color.white;
+            var rect = inputObject.GetComponent<RectTransform>();
+            rect.anchoredPosition = position;
+            rect.sizeDelta = size;
+            var input = inputObject.GetComponent<InputField>();
+            var text = CreateText(inputObject.transform, "Text", Vector2.zero, size - new Vector2(30, 0), 28);
+            text.color = Color.black;
+            text.alignment = TextAnchor.MiddleLeft;
+            var hint = CreateText(inputObject.transform, "Placeholder", Vector2.zero, size - new Vector2(30, 0), 28);
+            hint.text = placeholder;
+            hint.color = new Color(0.3f, 0.3f, 0.3f, 1f);
+            hint.alignment = TextAnchor.MiddleLeft;
+            input.textComponent = text;
+            input.placeholder = hint;
+            return input;
+        }
+    }
+
+    public static class AdminConfigurationStore
+    {
+        [Serializable]
+        private class SavedConfiguration
+        {
+            public string selectedModelId;
+            public ObjectDetectionSpawner.ModelAdjustment[] offsets;
+        }
+
+        public static string Save(string versionName, string selectedModelId, ObjectDetectionSpawner.ModelAdjustment[] offsets)
+        {
+            var safeName = string.Concat(versionName.Where(character => !Path.GetInvalidFileNameChars().Contains(character))).Trim();
+            if (string.IsNullOrWhiteSpace(safeName)) throw new ArgumentException("設定版名が不正です。", nameof(versionName));
+            var directory = Path.Combine(Application.persistentDataPath, "AdminViewerVersions");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, safeName + ".json");
+            if (File.Exists(path)) throw new IOException("同名の設定版が既にあります。");
+            var json = JsonUtility.ToJson(new SavedConfiguration { selectedModelId = selectedModelId, offsets = offsets }, true);
+            File.WriteAllText(path, json);
+            return path;
+        }
+    }
+}

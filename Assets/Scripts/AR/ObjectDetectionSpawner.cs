@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
@@ -27,20 +28,45 @@ namespace ARSolution
     [RequireComponent(typeof(ARAnchorManager))]
     public class ObjectDetectionSpawner : MonoBehaviour
     {
+        [System.Serializable]
+        public class ModelDefinition
+        {
+            [Tooltip("設定保存時にも使う一意なID。変更すると保存済み設定との対応が切れる。")]
+            public string id;
+            public string label;
+            public GameObject prefab;
+            public Vector3 defaultOffset;
+            public Vector3 defaultScale = Vector3.one;
+            public Vector3 defaultEulerRotation;
+        }
+
         [SerializeField] private GameObject contentPrefab;
         [SerializeField] private bool removeContentWhenLost = false;
         [SerializeField]
         [Tooltip("検知座標（スキャン原点）からコンテンツ表示位置までのローカルオフセット。" +
                  "スキャン原点は対象の見た目中心と一致しないため、対象ごとに実機で見ながら調整する。")]
         private Vector3 contentOffset = Vector3.zero;
+        [Header("Administrator model catalogue")]
+        [SerializeField] private ModelDefinition[] modelDefinitions;
+        [SerializeField] private string selectedModelId;
 
         private ARTrackedObjectManager _trackedObjectManager;
         private readonly Dictionary<TrackableId, GameObject> _spawnedContent = new();
         private readonly Dictionary<TrackableId, ARAnchor> _spawnedAnchors = new();
+        private readonly Dictionary<string, Vector3> _runtimeOffsets = new();
+        private readonly Dictionary<string, float> _runtimeScaleMultipliers = new();
+        private readonly Dictionary<string, Vector3> _runtimeEulerRotations = new();
+
+        public IReadOnlyList<ModelDefinition> ModelDefinitions => modelDefinitions;
+        public string SelectedModelId => GetSelectedModel().id;
+        public Vector3 CurrentLocalOffset => GetOffset(SelectedModelId);
+        public float CurrentScaleMultiplier => GetScaleMultiplier(SelectedModelId);
+        public Vector3 CurrentLocalEulerRotation => GetEulerRotation(SelectedModelId);
 
         private void Awake()
         {
             _trackedObjectManager = GetComponent<ARTrackedObjectManager>();
+            EnsureModelDefinitions();
         }
 
         private void OnEnable()
@@ -97,7 +123,7 @@ namespace ARSolution
 
         private void Spawn(ARTrackedObject trackedObject)
         {
-            if (contentPrefab == null || _spawnedContent.ContainsKey(trackedObject.trackableId)) return;
+            if (GetSelectedModel().prefab == null || _spawnedContent.ContainsKey(trackedObject.trackableId)) return;
 
             var anchorGO = new GameObject($"ObjectAnchor_{trackedObject.referenceObject.name}");
             anchorGO.transform.SetPositionAndRotation(
@@ -106,9 +132,7 @@ namespace ARSolution
 
             _spawnedAnchors[trackedObject.trackableId] = anchor;
 
-            var content = Instantiate(contentPrefab, anchor.transform);
-            content.transform.localPosition = contentOffset;
-            content.transform.localRotation = Quaternion.identity;
+            var content = InstantiateContent(anchor.transform);
             _spawnedContent[trackedObject.trackableId] = content;
 
             Debug.Log($"[ObjectDetectionSpawner] Detected '{trackedObject.referenceObject.name}' " +
@@ -140,6 +164,230 @@ namespace ARSolution
 
             // DEBUG（ベースライン再確認用・原因判明後に削除）: 前回確実に見えたY軸8分割の虹色表示を復元
             SpawnSegmentedAxis(anchor.transform, Vector3.up, "AxisY");
+        }
+
+        /// <summary>管理画面から表示モデルを切り替える。検出済みの全アンカーに即時反映する。</summary>
+        public bool SelectModel(string modelId)
+        {
+            EnsureModelDefinitions();
+            if (!modelDefinitions.Any(model => model.id == modelId && model.prefab != null))
+                return false;
+
+            selectedModelId = modelId;
+            foreach (var pair in _spawnedAnchors)
+            {
+                if (_spawnedContent.TryGetValue(pair.Key, out var oldContent) && oldContent != null)
+                    Destroy(oldContent);
+                _spawnedContent[pair.Key] = InstantiateContent(pair.Value.transform);
+            }
+            return true;
+        }
+
+        /// <summary>マーカー基準のローカル座標をメートル単位で移動する。</summary>
+        public void NudgeLocalOffset(Vector3 metres)
+        {
+            var id = SelectedModelId;
+            _runtimeOffsets[id] = GetOffset(id) + metres;
+            foreach (var content in _spawnedContent.Values)
+            {
+                if (content != null) content.transform.localPosition = _runtimeOffsets[id];
+            }
+        }
+
+        public void ResetCurrentModelOffset()
+        {
+            var model = GetSelectedModel();
+            _runtimeOffsets[model.id] = model.defaultOffset;
+            foreach (var content in _spawnedContent.Values)
+            {
+                if (content != null) content.transform.localPosition = model.defaultOffset;
+            }
+        }
+
+        /// <summary>選択モデルを均一倍率で拡大・縮小する。0以下の倍率にはならない。</summary>
+        public void NudgeUniformScale(float multiplierDelta)
+        {
+            var id = SelectedModelId;
+            _runtimeScaleMultipliers[id] = Mathf.Max(0.01f, GetScaleMultiplier(id) + multiplierDelta);
+            foreach (var content in _spawnedContent.Values)
+            {
+                if (content != null) content.transform.localScale = GetSelectedModel().defaultScale * _runtimeScaleMultipliers[id];
+            }
+        }
+
+        public void ResetCurrentModelScale()
+        {
+            var id = SelectedModelId;
+            _runtimeScaleMultipliers[id] = 1f;
+            foreach (var content in _spawnedContent.Values)
+            {
+                if (content != null) content.transform.localScale = GetSelectedModel().defaultScale;
+            }
+        }
+
+        /// <summary>選択モデルをマーカー基準のローカル軸で回転する（単位: 度）。</summary>
+        public void NudgeLocalRotation(Vector3 degrees)
+        {
+            var id = SelectedModelId;
+            _runtimeEulerRotations[id] = GetEulerRotation(id) + degrees;
+            foreach (var content in _spawnedContent.Values)
+            {
+                if (content != null) content.transform.localRotation = Quaternion.Euler(_runtimeEulerRotations[id]);
+            }
+        }
+
+        public void ResetCurrentModelRotation()
+        {
+            var model = GetSelectedModel();
+            _runtimeEulerRotations[model.id] = model.defaultEulerRotation;
+            foreach (var content in _spawnedContent.Values)
+            {
+                if (content != null) content.transform.localRotation = Quaternion.Euler(model.defaultEulerRotation);
+            }
+        }
+
+        /// <summary>
+        /// 現在の調整値（位置・スケール・回転）を選択中モデルの初期値として採用する。
+        /// 実行中インスタンスの<see cref="ModelDefinition"/>を直接書き換えるため、Resetの基準もこの値に変わる。
+        /// Unity Editor外（iPad実機ビルド等）では.unityアセットへの保存はできず、効果はアプリ終了まで。
+        /// </summary>
+        public void SetCurrentAdjustmentAsDefaultForSelectedModel()
+        {
+            var model = GetSelectedModel();
+            model.defaultOffset = GetOffset(model.id);
+            model.defaultScale *= GetScaleMultiplier(model.id);
+            model.defaultEulerRotation = GetEulerRotation(model.id);
+            _runtimeOffsets[model.id] = model.defaultOffset;
+            _runtimeScaleMultipliers[model.id] = 1f;
+            _runtimeEulerRotations[model.id] = model.defaultEulerRotation;
+        }
+
+        public ModelAdjustment[] CaptureModelAdjustments()
+        {
+            EnsureModelDefinitions();
+            return modelDefinitions
+                .Where(model => model != null && !string.IsNullOrEmpty(model.id))
+                .Select(model => new ModelAdjustment
+                {
+                    modelId = model.id,
+                    offset = GetOffset(model.id),
+                    scaleMultiplier = GetScaleMultiplier(model.id),
+                    eulerRotation = GetEulerRotation(model.id)
+                })
+                .ToArray();
+        }
+
+        public void ApplyModelOffsets(IEnumerable<ModelOffset> modelOffsets, string modelId)
+        {
+            EnsureModelDefinitions();
+            foreach (var item in modelOffsets ?? Enumerable.Empty<ModelOffset>())
+            {
+                if (modelDefinitions.Any(model => model.id == item.modelId))
+                    _runtimeOffsets[item.modelId] = item.offset;
+            }
+            SelectModel(modelId);
+        }
+
+        public void ApplyModelAdjustments(IEnumerable<ModelAdjustment> modelAdjustments, string modelId)
+        {
+            EnsureModelDefinitions();
+            foreach (var item in modelAdjustments ?? Enumerable.Empty<ModelAdjustment>())
+            {
+                if (!modelDefinitions.Any(model => model.id == item.modelId)) continue;
+                _runtimeOffsets[item.modelId] = item.offset;
+                _runtimeScaleMultipliers[item.modelId] = Mathf.Max(0.01f, item.scaleMultiplier);
+                _runtimeEulerRotations[item.modelId] = item.eulerRotation;
+            }
+            SelectModel(modelId);
+        }
+
+        [System.Serializable]
+        public struct ModelOffset
+        {
+            public string modelId;
+            public Vector3 offset;
+        }
+
+        [System.Serializable]
+        public struct ModelAdjustment
+        {
+            public string modelId;
+            public Vector3 offset;
+            public float scaleMultiplier;
+            public Vector3 eulerRotation;
+        }
+
+        /// <summary>Editor setup用。既存の単一Prefab設定を複数モデル設定へ安全に移す。</summary>
+        public void ConfigureModelDefinitions(ModelDefinition[] definitions, string initialModelId)
+        {
+            modelDefinitions = definitions;
+            selectedModelId = initialModelId;
+            _runtimeOffsets.Clear();
+            _runtimeScaleMultipliers.Clear();
+            _runtimeEulerRotations.Clear();
+            EnsureModelDefinitions();
+        }
+
+        private GameObject InstantiateContent(Transform anchor)
+        {
+            var content = Instantiate(GetSelectedModel().prefab, anchor);
+            content.transform.localPosition = CurrentLocalOffset;
+            content.transform.localRotation = Quaternion.Euler(CurrentLocalEulerRotation);
+            content.transform.localScale = GetSelectedModel().defaultScale * CurrentScaleMultiplier;
+            return content;
+        }
+
+        private Vector3 GetOffset(string modelId)
+        {
+            EnsureModelDefinitions();
+            if (_runtimeOffsets.TryGetValue(modelId, out var offset)) return offset;
+            var model = modelDefinitions.First(definition => definition.id == modelId);
+            return model.defaultOffset;
+        }
+
+        private float GetScaleMultiplier(string modelId)
+        {
+            return _runtimeScaleMultipliers.TryGetValue(modelId, out var multiplier) ? multiplier : 1f;
+        }
+
+        private Vector3 GetEulerRotation(string modelId)
+        {
+            if (_runtimeEulerRotations.TryGetValue(modelId, out var rotation)) return rotation;
+            var model = modelDefinitions.First(definition => definition.id == modelId);
+            return model.defaultEulerRotation;
+        }
+
+        private ModelDefinition GetSelectedModel()
+        {
+            EnsureModelDefinitions();
+            return modelDefinitions.First(model => model.id == selectedModelId);
+        }
+
+        private void EnsureModelDefinitions()
+        {
+            if (modelDefinitions == null || modelDefinitions.Length == 0)
+            {
+                modelDefinitions = new[]
+                {
+                    new ModelDefinition
+                    {
+                        id = "legacy-content",
+                        label = contentPrefab != null ? contentPrefab.name : "未設定モデル",
+                        prefab = contentPrefab,
+                        defaultOffset = contentOffset,
+                        defaultScale = Vector3.one,
+                        defaultEulerRotation = Vector3.zero
+                    }
+                };
+            }
+
+            modelDefinitions = modelDefinitions
+                .Where(model => model != null && !string.IsNullOrEmpty(model.id))
+                .ToArray();
+            if (modelDefinitions.Length == 0)
+                throw new System.InvalidOperationException("At least one administrator model definition is required.");
+            if (string.IsNullOrEmpty(selectedModelId) || !modelDefinitions.Any(model => model.id == selectedModelId))
+                selectedModelId = modelDefinitions[0].id;
         }
 
         // DEBUG（ベースライン再確認用・原因判明後に削除）: 軸を0〜3mで8分割し、セグメントごとに色を変える
