@@ -66,7 +66,7 @@ namespace ARSolution
             canvasObject.GetComponent<CanvasScaler>().uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             canvasObject.GetComponent<CanvasScaler>().referenceResolution = new Vector2(1920, 1080);
 
-            var openButton = CreateButton(canvasObject.transform, "管理者モード", new Vector2(-180, -80), new Vector2(320, 100));
+            var openButton = CreateButton(canvasObject.transform, "管理者モード", new Vector2(-180, -2100), new Vector2(320, 100));
             openButton.GetComponent<RectTransform>().anchorMin = openButton.GetComponent<RectTransform>().anchorMax = new Vector2(1, 1);
             openButton.onClick.AddListener(Open);
 
@@ -79,20 +79,19 @@ namespace ARSolution
             _panel.SetActive(false);
         }
 
-        /// <summary>画面左上にバージョン/ビルド日時を常時表示する（右上は「管理者モード」ボタンの定位置・
-        /// 管理パネルは画面下部のため、どちらとも重ならない）。`Assets/Resources/BuildInfo.txt`は
+        /// <summary>画面左下にバージョン/ビルド日時を常時表示する。`Assets/Resources/BuildInfo.txt`は
         /// `BuildVersionStamp`（Editor専用のIPreprocessBuildWithReport）がビルドのたびに書き換える。</summary>
         private static void CreateBuildInfoLabel(Transform parent)
         {
             var buildInfoAsset = Resources.Load<TextAsset>("BuildInfo");
-            var label = CreateText(parent, "BuildInfo", new Vector2(16, -16), new Vector2(800, 160), 72);
+            var label = CreateText(parent, "BuildInfo", new Vector2(16, 16), new Vector2(800, 160), 72);
             label.text = buildInfoAsset != null ? buildInfoAsset.text : "dev-build";
-            label.alignment = TextAnchor.UpperLeft;
+            label.alignment = TextAnchor.LowerLeft;
             // legacy UI Textにウェイト指定はないため、不透明度50%で「軽さ」を表現する。
             label.color = new Color(1f, 1f, 1f, 0.5f);
             label.raycastTarget = false; // 装飾テキスト。大きな当たり判定でボタンのクリックをブロックしないように
             var rect = label.GetComponent<RectTransform>();
-            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, 1);
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, 0);
         }
 
         /// <summary>画面上部の帯パネル。ステータス/オフセット表示はここに収容し、
@@ -420,7 +419,7 @@ namespace ARSolution
             // 個別に追い込むことはできない（片方を詰めればもう片方が伸びる）。
             // そのため anchoredPosition=0（パネル下端を画面下端ちょうどに固定）とし、
             // 高さは最下段（閉じるボタン列、行間拡大でrowY=-315）が画面内に収まるよう720に設定。
-            rect.sizeDelta = new Vector2(1700, 720);
+            rect.sizeDelta = new Vector2(1700, 800);
             rect.anchoredPosition = new Vector2(0, 0);
             panel.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.88f);
             return panel;
