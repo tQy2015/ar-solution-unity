@@ -66,7 +66,7 @@ namespace ARSolution
             canvasObject.GetComponent<CanvasScaler>().uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             canvasObject.GetComponent<CanvasScaler>().referenceResolution = new Vector2(1920, 1080);
 
-            var openButton = CreateButton(canvasObject.transform, "管理者モード", new Vector2(-180, -80), new Vector2(320, 100));
+            var openButton = CreateButton(canvasObject.transform, "管理者モード", new Vector2(-180, -2100), new Vector2(320, 100));
             openButton.GetComponent<RectTransform>().anchorMin = openButton.GetComponent<RectTransform>().anchorMax = new Vector2(1, 1);
             openButton.onClick.AddListener(Open);
 
