@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEngine;
@@ -35,6 +36,7 @@ namespace ARSolution
         private InputField _versionNameInput;
         private Text _status;
         private Text _offset;
+        private bool _adjustMarker; // false=表示モデルを調整（既定）、true=ARターゲット（マーカー）を調整
 
         private void Awake()
         {
@@ -75,6 +77,7 @@ namespace ARSolution
             _topPanel = CreateTopStatusPanel(canvasObject.transform);
             _panel = CreatePanel(canvasObject.transform);
             CreatePanelContents(_panel.transform);
+            RefreshTargetDropdown(); // 初期状態（表示モデル一覧）を投入
             _topPanel.SetActive(false);
             _panel.SetActive(false);
         }
@@ -122,7 +125,43 @@ namespace ARSolution
             _panel.SetActive(true);
             _status.text = "管理者モード: モデルと位置を調整できます";
             spawner.SetAxisGuidesVisible(true);
+            if (_adjustMarker) RefreshTargetDropdown(); // マーカー一覧は開くたびに最新化（検知が増えている可能性）
             UpdateOffsetLabel();
+        }
+
+        /// <summary>対象を「ARターゲット（マーカー）」「表示モデル」のどちらで調整するか切り替える。</summary>
+        private void SetAdjustTarget(bool marker)
+        {
+            _adjustMarker = marker;
+            spawner.SetAxisGuideFrame(marker);
+            RefreshTargetDropdown();
+        }
+
+        private void RefreshTargetDropdown()
+        {
+            _modelDropdown.ClearOptions();
+            var options = _adjustMarker
+                ? (spawner.DetectedMarkerNames.Count > 0 ? spawner.DetectedMarkerNames.ToList() : new List<string> { "(未検知)" })
+                : spawner.ModelDefinitions.Select(m => string.IsNullOrEmpty(m.label) ? m.id : m.label).ToList();
+            _modelDropdown.AddOptions(options);
+            _modelDropdown.value = 0;
+            _modelDropdown.RefreshShownValue();
+            SelectDropdownIndex(0);
+        }
+
+        private void SelectDropdownIndex(int index)
+        {
+            if (_adjustMarker)
+            {
+                if (index >= spawner.DetectedMarkerNames.Count) return; // "(未検知)"のプレースホルダ
+                var name = spawner.DetectedMarkerNames[index];
+                _status.text = spawner.SelectMarker(name) ? $"マーカーを {name} に切り替えました" : "マーカーの切替に失敗しました";
+                UpdateOffsetLabel();
+            }
+            else
+            {
+                SelectModel(spawner.ModelDefinitions[index].id);
+            }
         }
 
         private void Close()
@@ -140,13 +179,15 @@ namespace ARSolution
 
         private void Nudge(Vector3 amount)
         {
-            spawner.NudgeLocalOffset(amount);
+            if (_adjustMarker) spawner.NudgeMarkerOffset(amount);
+            else spawner.NudgeLocalOffset(amount);
             UpdateOffsetLabel();
         }
 
         private void NudgeRotation(Vector3 degrees)
         {
-            spawner.NudgeLocalRotation(degrees);
+            if (_adjustMarker) spawner.NudgeMarkerRotation(degrees);
+            else spawner.NudgeLocalRotation(degrees);
             UpdateOffsetLabel();
         }
 
@@ -186,12 +227,23 @@ namespace ARSolution
 
         private void UpdateOffsetLabel()
         {
-            var offset = spawner.CurrentLocalOffset;
-            var rotation = spawner.CurrentLocalEulerRotation;
-            var scalePercent = spawner.CurrentScaleMultiplier * 100f;
-            _offset.text = $"モデル: {spawner.SelectedModelId}\n" +
-                           $"位置 [mm]  X {offset.x * 1000f:F1} / Y {offset.y * 1000f:F1} / Z {offset.z * 1000f:F1}\n" +
-                           $"角度 [°]  X {rotation.x:F1} / Y {rotation.y:F1} / Z {rotation.z:F1}　　拡大・縮小 {scalePercent:F1}%";
+            if (_adjustMarker)
+            {
+                var offset = spawner.CurrentMarkerLocalOffset;
+                var rotation = spawner.CurrentMarkerLocalEulerRotation;
+                _offset.text = $"ARターゲット: {spawner.SelectedMarkerName ?? "(未検知)"}\n" +
+                               $"位置 [mm]  X {offset.x * 1000f:F1} / Y {offset.y * 1000f:F1} / Z {offset.z * 1000f:F1}\n" +
+                               $"角度 [°]  X {rotation.x:F1} / Y {rotation.y:F1} / Z {rotation.z:F1}";
+            }
+            else
+            {
+                var offset = spawner.CurrentLocalOffset;
+                var rotation = spawner.CurrentLocalEulerRotation;
+                var scalePercent = spawner.CurrentScaleMultiplier * 100f;
+                _offset.text = $"表示モデル: {spawner.SelectedModelId}\n" +
+                               $"位置 [mm]  X {offset.x * 1000f:F1} / Y {offset.y * 1000f:F1} / Z {offset.z * 1000f:F1}\n" +
+                               $"角度 [°]  X {rotation.x:F1} / Y {rotation.y:F1} / Z {rotation.z:F1}　　拡大・縮小 {scalePercent:F1}%";
+            }
         }
 
         // パネルを画面下へ移動・黒いプレートを縦25%縮小したため、内部レイアウトも全体に0.75倍している。
@@ -206,10 +258,21 @@ namespace ARSolution
 
         private void CreatePanelContents(Transform parent)
         {
-            var modelLabel = CreateText(parent, "ModelLabel", new Vector2(-500, 370 * V), new Vector2(420, 60 * V), 26);
-            modelLabel.text = "対象（ARターゲット・表示モデル）";
-            modelLabel.alignment = TextAnchor.MiddleLeft;
-            _modelDropdown = CreateModelDropdown(parent, new Vector2(50, 370 * V), new Vector2(600, 70 * V));
+            var targetLabel = CreateText(parent, "TargetLabel", new Vector2(-745, 370 * V), new Vector2(70, 70 * V), 30);
+            targetLabel.alignment = TextAnchor.MiddleRight;
+            targetLabel.text = "対象";
+
+            var targetToggleGroup = new GameObject("TargetToggleGroup").AddComponent<ToggleGroup>();
+            targetToggleGroup.transform.SetParent(parent, false);
+            targetToggleGroup.allowSwitchOff = false;
+
+            var markerToggle = CreateRadioToggle(parent, "ARターゲット", new Vector2(-560, 370 * V), new Vector2(230, 65 * V), targetToggleGroup);
+            var modelToggle = CreateRadioToggle(parent, "表示モデル", new Vector2(-310, 370 * V), new Vector2(230, 65 * V), targetToggleGroup);
+            modelToggle.isOn = true; // 既定は表示モデルを調整
+            markerToggle.onValueChanged.AddListener(isOn => { if (isOn) SetAdjustTarget(true); });
+            modelToggle.onValueChanged.AddListener(isOn => { if (isOn) SetAdjustTarget(false); });
+
+            _modelDropdown = CreateTargetDropdown(parent, new Vector2(100, 370 * V), new Vector2(500, 70 * V));
 
             // 「拡縮」ラベル(fontSize 30)に合わせて大きめに揃える
             CreateText(parent, "ColumnHeaderPos", new Vector2(LeftBlockX, 270 * V), new Vector2(600, 40 * V), 30).text = "位置";
@@ -242,19 +305,27 @@ namespace ARSolution
             initLabel.text = "初期化";
             var setDefault = CreateButton(parent, "現在値をこのモデルの初期値にする", new Vector2(LeftBlockX - 15, rowY), new Vector2(600, 65 * V));
             setDefault.onClick.AddListener(SetCurrentAsDefault);
-            var reset = CreateButton(parent, "選択モデルを初期位置へ", new Vector2(282.5f, rowY), new Vector2(290, 65 * V));
+            var reset = CreateButton(parent, "選択対象を初期位置へ", new Vector2(282.5f, rowY), new Vector2(290, 65 * V));
             reset.onClick.AddListener(() =>
             {
-                spawner.ResetCurrentModelOffset();
-                spawner.ResetCurrentModelRotation();
-                spawner.ResetCurrentModelScale();
+                if (_adjustMarker)
+                {
+                    spawner.ResetCurrentMarkerOffset();
+                    spawner.ResetCurrentMarkerRotation();
+                }
+                else
+                {
+                    spawner.ResetCurrentModelOffset();
+                    spawner.ResetCurrentModelRotation();
+                    spawner.ResetCurrentModelScale();
+                }
                 UpdateOffsetLabel();
             });
             var close = CreateButton(parent, "閉じる", new Vector2(557.5f, rowY), new Vector2(220, 65 * V));
             close.onClick.AddListener(Close);
         }
 
-        private Dropdown CreateModelDropdown(Transform parent, Vector2 position, Vector2 size)
+        private Dropdown CreateTargetDropdown(Transform parent, Vector2 position, Vector2 size)
         {
             var dropdownObject = new GameObject("ModelDropdown", typeof(Image), typeof(Dropdown));
             dropdownObject.transform.SetParent(parent, false);
@@ -347,13 +418,92 @@ namespace ARSolution
             dropdown.template = templateRect;
             template.SetActive(false);
 
-            dropdown.ClearOptions();
-            dropdown.AddOptions(spawner.ModelDefinitions
-                .Select(model => string.IsNullOrEmpty(model.label) ? model.id : model.label)
-                .ToList());
-            dropdown.onValueChanged.AddListener(index => SelectModel(spawner.ModelDefinitions[index].id));
+            dropdown.onValueChanged.AddListener(SelectDropdownIndex);
 
             return dropdown;
+        }
+
+        private static Sprite _circleSprite;
+
+        /// <summary>丸スプライトをコードで生成する（Unity標準リソースに円が無いため）。初回のみ生成しキャッシュ。</summary>
+        private static Sprite GetCircleSprite()
+        {
+            if (_circleSprite != null) return _circleSprite;
+            const int size = 64;
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            var center = new Vector2(size / 2f, size / 2f);
+            var radius = size / 2f - 1f;
+            for (var y = 0; y < size; y++)
+            {
+                for (var x = 0; x < size; x++)
+                {
+                    var inside = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), center) <= radius;
+                    texture.SetPixel(x, y, inside ? Color.white : new Color(1f, 1f, 1f, 0f));
+                }
+            }
+            texture.Apply();
+            _circleSprite = Sprite.Create(texture, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f));
+            return _circleSprite;
+        }
+
+        /// <summary>丸い枠＋中心ドットの古典的なラジオボタン見た目。排他性はToggleGroupで担保する。</summary>
+        private static Toggle CreateRadioToggle(Transform parent, string label, Vector2 position, Vector2 size, ToggleGroup group)
+        {
+            var go = new GameObject(label, typeof(Image), typeof(Toggle));
+            go.transform.SetParent(parent, false);
+            var bgImage = go.GetComponent<Image>();
+            bgImage.color = new Color(0f, 0f, 0f, 0.001f); // ほぼ透明。行全体をクリック領域にするためだけに存在
+            var rect = go.GetComponent<RectTransform>();
+            rect.anchoredPosition = position;
+            rect.sizeDelta = size;
+
+            const float circleSize = 40f;
+            const float padding = 10f;
+
+            var ring = new GameObject("Ring", typeof(Image));
+            ring.transform.SetParent(go.transform, false);
+            var ringImage = ring.GetComponent<Image>();
+            ringImage.sprite = GetCircleSprite();
+            ringImage.color = Color.white;
+            var ringRect = ring.GetComponent<RectTransform>();
+            ringRect.anchorMin = ringRect.anchorMax = new Vector2(0f, 0.5f);
+            ringRect.pivot = new Vector2(0f, 0.5f);
+            ringRect.anchoredPosition = new Vector2(0f, 0f);
+            ringRect.sizeDelta = new Vector2(circleSize, circleSize);
+
+            var dot = new GameObject("Dot", typeof(Image));
+            dot.transform.SetParent(ring.transform, false);
+            var dotImage = dot.GetComponent<Image>();
+            dotImage.sprite = GetCircleSprite();
+            dotImage.color = new Color(0.16f, 0.55f, 0.9f, 1f);
+            var dotRect = dot.GetComponent<RectTransform>();
+            dotRect.anchorMin = Vector2.zero;
+            dotRect.anchorMax = Vector2.one;
+            var inset = circleSize * 0.26f;
+            dotRect.offsetMin = new Vector2(inset, inset);
+            dotRect.offsetMax = new Vector2(-inset, -inset);
+
+            var textGO = new GameObject("Label", typeof(Text));
+            textGO.transform.SetParent(go.transform, false);
+            var textRect = textGO.GetComponent<RectTransform>();
+            textRect.anchorMin = Vector2.zero;
+            textRect.anchorMax = Vector2.one;
+            textRect.offsetMin = new Vector2(circleSize + padding * 2, 0f);
+            textRect.offsetMax = Vector2.zero;
+            var text = textGO.GetComponent<Text>();
+            text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            text.fontSize = 24;
+            text.color = Color.white;
+            text.verticalOverflow = VerticalWrapMode.Overflow;
+            text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            text.text = label;
+            text.alignment = TextAnchor.MiddleLeft;
+
+            var toggle = go.GetComponent<Toggle>();
+            toggle.targetGraphic = bgImage;
+            toggle.graphic = dotImage;
+            toggle.group = group;
+            return toggle;
         }
 
         /// <summary>

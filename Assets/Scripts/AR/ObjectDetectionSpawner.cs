@@ -59,11 +59,27 @@ namespace ARSolution
         private readonly Dictionary<string, Vector3> _runtimeEulerRotations = new();
         private bool _axisGuidesVisible;
 
+        // マーカー（検知対象物）単位の補正層。anchorとcontentの間に挟むTransformで、
+        // 「ワールド座標→マーカー座標→モデル座標」の3層のうちマーカー座標の実体。
+        private readonly Dictionary<TrackableId, Transform> _markerCorrections = new();
+        private readonly Dictionary<TrackableId, string> _anchorMarkerNames = new();
+        private readonly Dictionary<string, Vector3> _markerOffsets = new();
+        private readonly Dictionary<string, Vector3> _markerEulerRotations = new();
+        private readonly List<string> _detectedMarkerNames = new();
+        private string _selectedMarkerName;
+        private bool _axisGuideUsesMarkerFrame = true;
+
         public IReadOnlyList<ModelDefinition> ModelDefinitions => modelDefinitions;
         public string SelectedModelId => GetSelectedModel().id;
         public Vector3 CurrentLocalOffset => GetOffset(SelectedModelId);
         public float CurrentScaleMultiplier => GetScaleMultiplier(SelectedModelId);
         public Vector3 CurrentLocalEulerRotation => GetEulerRotation(SelectedModelId);
+
+        /// <summary>セッション中に実際に検知済みのマーカー（参照オブジェクト）名。未検知のものは含まない。</summary>
+        public IReadOnlyList<string> DetectedMarkerNames => _detectedMarkerNames;
+        public string SelectedMarkerName => _selectedMarkerName;
+        public Vector3 CurrentMarkerLocalOffset => GetMarkerOffset(_selectedMarkerName);
+        public Vector3 CurrentMarkerLocalEulerRotation => GetMarkerRotation(_selectedMarkerName);
 
         private void Awake()
         {
@@ -115,12 +131,14 @@ namespace ARSolution
 
                 if (_spawnedAnchors.TryGetValue(trackedObject.trackableId, out var anchor))
                 {
-                    Destroy(anchor.gameObject); // content・AxisGuideはanchorの子なので道連れに破棄される
+                    Destroy(anchor.gameObject); // content・AxisGuide・MarkerCorrectionはanchorの子なので道連れに破棄される
                     _spawnedAnchors.Remove(trackedObject.trackableId);
                 }
 
                 _spawnedContent.Remove(trackedObject.trackableId);
                 _axisGuides.Remove(trackedObject.trackableId);
+                _markerCorrections.Remove(trackedObject.trackableId);
+                _anchorMarkerNames.Remove(trackedObject.trackableId);
             }
         }
 
@@ -128,14 +146,29 @@ namespace ARSolution
         {
             if (GetSelectedModel().prefab == null || _spawnedContent.ContainsKey(trackedObject.trackableId)) return;
 
-            var anchorGO = new GameObject($"ObjectAnchor_{trackedObject.referenceObject.name}");
+            var markerName = trackedObject.referenceObject.name;
+
+            var anchorGO = new GameObject($"ObjectAnchor_{markerName}");
             anchorGO.transform.SetPositionAndRotation(
                 trackedObject.transform.position, trackedObject.transform.rotation);
             var anchor = anchorGO.AddComponent<ARAnchor>();
 
             _spawnedAnchors[trackedObject.trackableId] = anchor;
+            _anchorMarkerNames[trackedObject.trackableId] = markerName;
 
-            var content = InstantiateContent(anchor.transform);
+            if (!_detectedMarkerNames.Contains(markerName))
+            {
+                _detectedMarkerNames.Add(markerName);
+                if (string.IsNullOrEmpty(_selectedMarkerName)) _selectedMarkerName = markerName;
+            }
+
+            var markerCorrectionGO = new GameObject("MarkerCorrection");
+            markerCorrectionGO.transform.SetParent(anchor.transform, false);
+            markerCorrectionGO.transform.localPosition = GetMarkerOffset(markerName);
+            markerCorrectionGO.transform.localRotation = Quaternion.Euler(GetMarkerRotation(markerName));
+            _markerCorrections[trackedObject.trackableId] = markerCorrectionGO.transform;
+
+            var content = InstantiateContent(markerCorrectionGO.transform);
             _spawnedContent[trackedObject.trackableId] = content;
 
             Debug.Log($"[ObjectDetectionSpawner] Detected '{trackedObject.referenceObject.name}' " +
@@ -165,29 +198,47 @@ namespace ARSolution
                       $"boundsSize={(combinedBounds.HasValue ? combinedBounds.Value.size.ToString() : "n/a")} " +
                       $"pivotToVisualCenter={pivotToVisualCenter}");
 
-            if (_axisGuidesVisible) ShowAxisGuide(trackedObject.trackableId, anchor.transform);
+            if (_axisGuidesVisible) ShowAxisGuide(trackedObject.trackableId);
         }
 
-        /// <summary>
-        /// 管理者モードが開いている間だけ、マーカー原点（anchor）基準のXYZガイドを表示する。
-        /// contentの子ではなくanchorの子として生成するため、オフセット調整では一切動かない。
-        /// </summary>
+        /// <summary>管理者モードが開いている間だけXYZガイドを表示する。</summary>
         public void SetAxisGuidesVisible(bool visible)
         {
             _axisGuidesVisible = visible;
-            foreach (var pair in _spawnedAnchors)
+            foreach (var id in new List<TrackableId>(_spawnedAnchors.Keys))
             {
-                if (visible) ShowAxisGuide(pair.Key, pair.Value.transform);
-                else if (_axisGuides.TryGetValue(pair.Key, out var guide) && guide != null) guide.SetActive(false);
+                if (visible) ShowAxisGuide(id);
+                else if (_axisGuides.TryGetValue(id, out var guide) && guide != null) guide.SetActive(false);
             }
         }
 
-        private void ShowAxisGuide(TrackableId id, Transform anchorTransform)
+        /// <summary>
+        /// ガイドの基準座標を切り替える。true=マーカー座標（MarkerCorrection。マーカー調整中に使う）、
+        /// false=モデル座標（content。モデル調整中に使う）。
+        /// </summary>
+        public void SetAxisGuideFrame(bool useMarkerFrame)
         {
+            _axisGuideUsesMarkerFrame = useMarkerFrame;
+            if (!_axisGuidesVisible) return;
+            foreach (var id in new List<TrackableId>(_spawnedAnchors.Keys)) ShowAxisGuide(id);
+        }
+
+        private void ShowAxisGuide(TrackableId id)
+        {
+            if (!_markerCorrections.TryGetValue(id, out var markerFrame) || markerFrame == null) return;
+            if (!_spawnedContent.TryGetValue(id, out var content) || content == null) return;
+            var targetFrame = _axisGuideUsesMarkerFrame ? markerFrame : content.transform;
+
             if (!_axisGuides.TryGetValue(id, out var guide) || guide == null)
             {
-                guide = CreateAxisGuide(anchorTransform);
+                guide = CreateAxisGuide(targetFrame);
                 _axisGuides[id] = guide;
+            }
+            else if (guide.transform.parent != targetFrame)
+            {
+                guide.transform.SetParent(targetFrame, false);
+                guide.transform.localPosition = Vector3.zero;
+                guide.transform.localRotation = Quaternion.identity;
             }
             guide.SetActive(true);
         }
@@ -227,7 +278,9 @@ namespace ARSolution
             {
                 if (_spawnedContent.TryGetValue(pair.Key, out var oldContent) && oldContent != null)
                     Destroy(oldContent);
-                _spawnedContent[pair.Key] = InstantiateContent(pair.Value.transform);
+                if (!_markerCorrections.TryGetValue(pair.Key, out var markerFrame) || markerFrame == null) continue;
+                _spawnedContent[pair.Key] = InstantiateContent(markerFrame);
+                if (_axisGuidesVisible && !_axisGuideUsesMarkerFrame) ShowAxisGuide(pair.Key);
             }
             return true;
         }
@@ -294,6 +347,62 @@ namespace ARSolution
                 if (content != null) content.transform.localRotation = Quaternion.Euler(model.defaultEulerRotation);
             }
         }
+
+        /// <summary>選択中マーカーをアンカー基準のローカル座標でメートル単位で移動する（マーカーの「正面」較正用）。</summary>
+        public bool SelectMarker(string markerName)
+        {
+            if (!_detectedMarkerNames.Contains(markerName)) return false;
+            _selectedMarkerName = markerName;
+            return true;
+        }
+
+        public void NudgeMarkerOffset(Vector3 metres)
+        {
+            if (string.IsNullOrEmpty(_selectedMarkerName)) return;
+            _markerOffsets[_selectedMarkerName] = GetMarkerOffset(_selectedMarkerName) + metres;
+            ApplyMarkerCorrectionToAll(_selectedMarkerName);
+        }
+
+        public void ResetCurrentMarkerOffset()
+        {
+            if (string.IsNullOrEmpty(_selectedMarkerName)) return;
+            _markerOffsets[_selectedMarkerName] = Vector3.zero;
+            ApplyMarkerCorrectionToAll(_selectedMarkerName);
+        }
+
+        /// <summary>選択中マーカーの「正面」をアンカー基準のローカル軸で回転較正する（単位: 度）。</summary>
+        public void NudgeMarkerRotation(Vector3 degrees)
+        {
+            if (string.IsNullOrEmpty(_selectedMarkerName)) return;
+            _markerEulerRotations[_selectedMarkerName] = GetMarkerRotation(_selectedMarkerName) + degrees;
+            ApplyMarkerCorrectionToAll(_selectedMarkerName);
+        }
+
+        public void ResetCurrentMarkerRotation()
+        {
+            if (string.IsNullOrEmpty(_selectedMarkerName)) return;
+            _markerEulerRotations[_selectedMarkerName] = Vector3.zero;
+            ApplyMarkerCorrectionToAll(_selectedMarkerName);
+        }
+
+        private void ApplyMarkerCorrectionToAll(string markerName)
+        {
+            var offset = GetMarkerOffset(markerName);
+            var rotation = Quaternion.Euler(GetMarkerRotation(markerName));
+            foreach (var pair in _anchorMarkerNames)
+            {
+                if (pair.Value != markerName) continue;
+                if (!_markerCorrections.TryGetValue(pair.Key, out var correction) || correction == null) continue;
+                correction.localPosition = offset;
+                correction.localRotation = rotation;
+            }
+        }
+
+        private Vector3 GetMarkerOffset(string markerName) =>
+            !string.IsNullOrEmpty(markerName) && _markerOffsets.TryGetValue(markerName, out var v) ? v : Vector3.zero;
+
+        private Vector3 GetMarkerRotation(string markerName) =>
+            !string.IsNullOrEmpty(markerName) && _markerEulerRotations.TryGetValue(markerName, out var v) ? v : Vector3.zero;
 
         /// <summary>
         /// 現在の調整値（位置・スケール・回転）を選択中モデルの初期値として採用する。
