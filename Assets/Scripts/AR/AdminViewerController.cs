@@ -196,6 +196,13 @@ namespace ARSolution
 
         // パネルを画面下へ移動・黒いプレートを縦25%縮小したため、内部レイアウトも全体に0.75倍している。
         private const float V = 0.75f;
+        // 色帯をボタン群の外周より一回り大きくし、上下左右へはみ出させて視認性を高める量
+        private const float StripOverflowX = 40f;
+        private const float StripOverflowY = 16f;
+        // 位置/角度ブロック間の隙間を旧来の150から半分(75)へ詰めるためのブロック中心シフト量
+        private const float BlockShift = 37.5f;
+        private const float LeftBlockX = -390f + BlockShift;
+        private const float RightBlockX = 390f - BlockShift;
 
         private void CreatePanelContents(Transform parent)
         {
@@ -205,8 +212,8 @@ namespace ARSolution
             _modelDropdown = CreateModelDropdown(parent, new Vector2(50, 370 * V), new Vector2(600, 70 * V));
 
             // 「拡縮」ラベル(fontSize 30)に合わせて大きめに揃える
-            CreateText(parent, "ColumnHeaderPos", new Vector2(-390, 300 * V), new Vector2(600, 40 * V), 30).text = "位置（mm / cm）";
-            CreateText(parent, "ColumnHeaderRot", new Vector2(390, 300 * V), new Vector2(600, 40 * V), 30).text = "角度（0.1° / 1°）";
+            CreateText(parent, "ColumnHeaderPos", new Vector2(LeftBlockX, 270 * V), new Vector2(600, 40 * V), 30).text = "位置";
+            CreateText(parent, "ColumnHeaderRot", new Vector2(RightBlockX, 270 * V), new Vector2(600, 40 * V), 30).text = "角度";
 
             // ミスタッチ防止のため行間隔(RowPitch)は旧来の60(=80*V)より50%広い90に設定。
             const float RowPitch = 90f;
@@ -220,15 +227,22 @@ namespace ARSolution
             CreateScaleControls(parent, rowY);
             rowY -= RowPitch;
 
-            _versionNameInput = CreateInput(parent, "設定版名", new Vector2(-360, rowY), new Vector2(600, 65 * V), "設定版名");
+            // 「保存」「初期化」もX/Y/Z/拡縮と同じグリッド行として追加（左ブロック=入力/主操作、右ブロック=関連ボタン）
+            var saveLabel = CreateText(parent, "SaveLabel", new Vector2(-745, rowY), new Vector2(70, 70 * V), 30);
+            saveLabel.alignment = TextAnchor.MiddleRight;
+            saveLabel.text = "保存";
+            _versionNameInput = CreateInput(parent, "設定版名", new Vector2(LeftBlockX - 15, rowY), new Vector2(600, 65 * V), "設定版名");
             _versionNameInput.text = "offsetValue";
-            var save = CreateButton(parent, "設定版を保存", new Vector2(260, rowY), new Vector2(300, 65 * V));
+            var save = CreateButton(parent, "設定版を保存", new Vector2(130, rowY), new Vector2(300, 65 * V));
             save.onClick.AddListener(SaveVersion);
             rowY -= RowPitch;
 
-            var setDefault = CreateButton(parent, "現在値をこのモデルの初期値にする", new Vector2(-400, rowY), new Vector2(520, 65 * V));
+            var initLabel = CreateText(parent, "InitLabel", new Vector2(-745, rowY), new Vector2(70, 70 * V), 30);
+            initLabel.alignment = TextAnchor.MiddleRight;
+            initLabel.text = "初期化";
+            var setDefault = CreateButton(parent, "現在値をこのモデルの初期値にする", new Vector2(LeftBlockX - 15, rowY), new Vector2(600, 65 * V));
             setDefault.onClick.AddListener(SetCurrentAsDefault);
-            var reset = CreateButton(parent, "選択モデルを初期位置へ", new Vector2(190, rowY), new Vector2(360, 65 * V));
+            var reset = CreateButton(parent, "選択モデルを初期位置へ", new Vector2(282.5f, rowY), new Vector2(290, 65 * V));
             reset.onClick.AddListener(() =>
             {
                 spawner.ResetCurrentModelOffset();
@@ -236,7 +250,7 @@ namespace ARSolution
                 spawner.ResetCurrentModelScale();
                 UpdateOffsetLabel();
             });
-            var close = CreateButton(parent, "閉じる", new Vector2(650, rowY), new Vector2(220, 65 * V));
+            var close = CreateButton(parent, "閉じる", new Vector2(557.5f, rowY), new Vector2(220, 65 * V));
             close.onClick.AddListener(Close);
         }
 
@@ -347,67 +361,88 @@ namespace ARSolution
         /// </summary>
         private void CreateAxisControls(Transform parent, string axisName, Vector3 axis, Color rowColor, float y)
         {
-            var strip = new GameObject($"AxisRow_{axisName}", typeof(Image));
-            strip.transform.SetParent(parent, false);
-            var stripRect = strip.GetComponent<RectTransform>();
-            stripRect.anchoredPosition = new Vector2(0, y);
-            stripRect.sizeDelta = new Vector2(1560, 80 * V);
-            strip.GetComponent<Image>().color = rowColor;
+            // 色帯は位置ブロック用・角度ブロック用で分け、間に縦の隙間を作る（1本の帯で繋げない）
+            // ボタン群の外周より一回り大きくし、色帯が上下左右にはみ出して見えるようにする(視認性強化)
+            CreateRowStrip(parent, $"AxisRow_{axisName}_Pos", new Vector2(LeftBlockX, y), new Vector2(630 + StripOverflowX, 80 * V + StripOverflowY), rowColor);
+            CreateRowStrip(parent, $"AxisRow_{axisName}_Rot", new Vector2(RightBlockX, y), new Vector2(630 + StripOverflowX, 80 * V + StripOverflowY), rowColor);
 
             var label = CreateText(parent, $"AxisLabel_{axisName}", new Vector2(-745, y), new Vector2(70, 70 * V), 34);
-            label.alignment = TextAnchor.MiddleCenter;
+            label.alignment = TextAnchor.MiddleRight;
             label.text = axisName;
             label.fontStyle = FontStyle.Bold;
 
-            // 位置（左半分）: -/+ の切り替わり目だけ他の間隔より広くあける
-            CreateNudgeButton(parent, "-1cm", new Vector2(-640, y), axis * -Centimetre);
-            CreateNudgeButton(parent, "-1mm", new Vector2(-485, y), axis * -Millimetre);
-            CreateNudgeButton(parent, "+1mm", new Vector2(-295, y), axis * Millimetre);
-            CreateNudgeButton(parent, "+1cm", new Vector2(-140, y), axis * Centimetre);
+            // 位置（左半分、単位をmmに統一）: -/+ の切り替わり目だけ他の間隔より広くあける
+            CreateNudgeButton(parent, "-10mm", new Vector2(-640 + BlockShift, y), axis * -Centimetre, fine: false);
+            CreateNudgeButton(parent, "-1mm", new Vector2(-485 + BlockShift, y), axis * -Millimetre, fine: true);
+            CreateNudgeButton(parent, "+1mm", new Vector2(-295 + BlockShift, y), axis * Millimetre, fine: true);
+            CreateNudgeButton(parent, "+10mm", new Vector2(-140 + BlockShift, y), axis * Centimetre, fine: false);
+            CreateCenterLine(parent, LeftBlockX, y);
 
-            // 角度（右半分、位置ブロックとの間を大きくあける）
-            CreateRotateButton(parent, "-1°", new Vector2(140, y), axis * -CoarseDegree);
-            CreateRotateButton(parent, "-0.1°", new Vector2(295, y), axis * -FineDegree);
-            CreateRotateButton(parent, "+0.1°", new Vector2(485, y), axis * FineDegree);
-            CreateRotateButton(parent, "+1°", new Vector2(640, y), axis * CoarseDegree);
+            // 角度（右半分、位置ブロックとの間隔を半分に詰める）
+            CreateRotateButton(parent, "-1.0°", new Vector2(140 - BlockShift, y), axis * -CoarseDegree, fine: false);
+            CreateRotateButton(parent, "-0.1°", new Vector2(295 - BlockShift, y), axis * -FineDegree, fine: true);
+            CreateRotateButton(parent, "+0.1°", new Vector2(485 - BlockShift, y), axis * FineDegree, fine: true);
+            CreateRotateButton(parent, "+1.0°", new Vector2(640 - BlockShift, y), axis * CoarseDegree, fine: false);
+            CreateCenterLine(parent, RightBlockX, y);
         }
 
-        private void CreateNudgeButton(Transform parent, string label, Vector2 position, Vector3 amount)
+        private static void CreateRowStrip(Transform parent, string name, Vector2 position, Vector2 size, Color color)
         {
-            var button = CreateButton(parent, label, position, new Vector2(130, 70 * V));
+            var strip = new GameObject(name, typeof(Image));
+            strip.transform.SetParent(parent, false);
+            var rect = strip.GetComponent<RectTransform>();
+            rect.anchoredPosition = position;
+            rect.sizeDelta = size;
+            strip.GetComponent<Image>().color = color;
+        }
+
+        /// <summary>-/+ の切り替わり目（0の位置）を示す白い縦線。</summary>
+        private static void CreateCenterLine(Transform parent, float x, float y)
+        {
+            var line = new GameObject("CenterLine", typeof(Image));
+            line.transform.SetParent(parent, false);
+            var rect = line.GetComponent<RectTransform>();
+            rect.anchoredPosition = new Vector2(x, y);
+            rect.sizeDelta = new Vector2(4, 70 * V + StripOverflowY);
+            line.GetComponent<Image>().color = Color.white;
+        }
+
+        private void CreateNudgeButton(Transform parent, string label, Vector2 position, Vector3 amount, bool fine)
+        {
+            var button = CreateButton(parent, label, position, new Vector2(130, 70 * V), fine ? ButtonColorFine : ButtonColor);
             button.onClick.AddListener(() => Nudge(amount));
         }
 
-        private void CreateRotateButton(Transform parent, string label, Vector2 position, Vector3 degrees)
+        private void CreateRotateButton(Transform parent, string label, Vector2 position, Vector3 degrees, bool fine)
         {
-            var button = CreateButton(parent, label, position, new Vector2(130, 70 * V));
+            var button = CreateButton(parent, label, position, new Vector2(130, 70 * V), fine ? ButtonColorFine : ButtonColor);
             button.onClick.AddListener(() => NudgeRotation(degrees));
         }
 
-        /// <summary>均一スケールの調整行。0.1%/1%単位で全軸同時に拡大縮小する。</summary>
+        private static readonly Color ScaleRowColor = new Color(0.4f, 0.32f, 0.08f, 0.55f);
+
+        /// <summary>
+        /// 均一スケールの調整行。0.1%/1%単位で全軸同時に拡大縮小する。
+        /// X/Y/Z行の「位置」ブロックと同じ左端・幅に揃え、右半分（角度ブロック相当）は使わない。
+        /// </summary>
         private void CreateScaleControls(Transform parent, float y)
         {
-            var strip = new GameObject("ScaleRow", typeof(Image));
-            strip.transform.SetParent(parent, false);
-            var stripRect = strip.GetComponent<RectTransform>();
-            stripRect.anchoredPosition = new Vector2(0, y);
-            stripRect.sizeDelta = new Vector2(1560, 80 * V);
-            strip.GetComponent<Image>().color = new Color(0.4f, 0.32f, 0.08f, 0.55f);
+            CreateRowStrip(parent, "ScaleRow", new Vector2(LeftBlockX, y), new Vector2(630 + StripOverflowX, 80 * V + StripOverflowY), ScaleRowColor);
 
-            var label = CreateText(parent, "ScaleLabel", new Vector2(-730, y), new Vector2(120, 70 * V), 30);
-            label.alignment = TextAnchor.MiddleCenter;
-            label.text = "拡縮";
-            label.fontStyle = FontStyle.Bold;
+            var label = CreateText(parent, "ScaleLabel", new Vector2(-745, y), new Vector2(70, 70 * V), 30);
+            label.alignment = TextAnchor.MiddleRight;
+            label.text = "拡縮"; // %以外の単位がないため単位表記は付けない（位置「mm」・角度「0.1°/1°」と異なり無し）
 
-            CreateScaleButton(parent, "-1%", new Vector2(-380, y), -CoarseScale);
-            CreateScaleButton(parent, "-0.1%", new Vector2(-150, y), -FineScale);
-            CreateScaleButton(parent, "+0.1%", new Vector2(150, y), FineScale);
-            CreateScaleButton(parent, "+1%", new Vector2(380, y), CoarseScale);
+            CreateScaleButton(parent, "-1.0%", new Vector2(-640 + BlockShift, y), -CoarseScale, fine: false);
+            CreateScaleButton(parent, "-0.1%", new Vector2(-485 + BlockShift, y), -FineScale, fine: true);
+            CreateScaleButton(parent, "+0.1%", new Vector2(-295 + BlockShift, y), FineScale, fine: true);
+            CreateScaleButton(parent, "+1.0%", new Vector2(-140 + BlockShift, y), CoarseScale, fine: false);
+            CreateCenterLine(parent, LeftBlockX, y);
         }
 
-        private void CreateScaleButton(Transform parent, string label, Vector2 position, float percentDelta)
+        private void CreateScaleButton(Transform parent, string label, Vector2 position, float percentDelta, bool fine)
         {
-            var button = CreateButton(parent, label, position, new Vector2(200, 70 * V));
+            var button = CreateButton(parent, label, position, new Vector2(130, 70 * V), fine ? ButtonColorFine : ButtonColor);
             button.onClick.AddListener(() => NudgeScale(percentDelta));
         }
 
@@ -428,12 +463,16 @@ namespace ARSolution
             return panel;
         }
 
-        private static Button CreateButton(Transform parent, string label, Vector2 position, Vector2 size)
+        private static readonly Color ButtonColor = new Color(0.16f, 0.36f, 0.62f, 1f);
+        // 細かい刻み(mm/0.1°/0.1%側)は粗い刻みより少し暗くして見分けやすくする
+        private static readonly Color ButtonColorFine = new Color(0.16f * 0.65f, 0.36f * 0.65f, 0.62f * 0.65f, 1f);
+
+        private static Button CreateButton(Transform parent, string label, Vector2 position, Vector2 size, Color? color = null)
         {
             var buttonObject = new GameObject(label, typeof(Image), typeof(Button));
             buttonObject.transform.SetParent(parent, false);
             var image = buttonObject.GetComponent<Image>();
-            image.color = new Color(0.16f, 0.36f, 0.62f, 1f);
+            image.color = color ?? ButtonColor;
             var rect = buttonObject.GetComponent<RectTransform>();
             rect.anchoredPosition = position;
             rect.sizeDelta = size;
