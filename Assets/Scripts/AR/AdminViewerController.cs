@@ -66,7 +66,7 @@ namespace ARSolution
             canvasObject.GetComponent<CanvasScaler>().uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             canvasObject.GetComponent<CanvasScaler>().referenceResolution = new Vector2(1920, 1080);
 
-            var openButton = CreateButton(canvasObject.transform, "管理者モード", new Vector2(-180, -2100), new Vector2(320, 100));
+            var openButton = CreateButton(canvasObject.transform, "管理者モード", new Vector2(-180, -80), new Vector2(320, 100));
             openButton.GetComponent<RectTransform>().anchorMin = openButton.GetComponent<RectTransform>().anchorMax = new Vector2(1, 1);
             openButton.onClick.AddListener(Open);
 
@@ -191,7 +191,7 @@ namespace ARSolution
             var scalePercent = spawner.CurrentScaleMultiplier * 100f;
             _offset.text = $"モデル: {spawner.SelectedModelId}\n" +
                            $"位置 [mm]  X {offset.x * 1000f:F1} / Y {offset.y * 1000f:F1} / Z {offset.z * 1000f:F1}\n" +
-                           $"角度 [°]  X {rotation.x:F1} / Y {rotation.y:F1} / Z {rotation.z:F1}　　拡縮 {scalePercent:F1}%";
+                           $"角度 [°]  X {rotation.x:F1} / Y {rotation.y:F1} / Z {rotation.z:F1}　　拡大・縮小 {scalePercent:F1}%";
         }
 
         // パネルを画面下へ移動・黒いプレートを縦25%縮小したため、内部レイアウトも全体に0.75倍している。
@@ -199,11 +199,14 @@ namespace ARSolution
 
         private void CreatePanelContents(Transform parent)
         {
-            CreateText(parent, "ModelLabel", new Vector2(-700, 370 * V), new Vector2(200, 60 * V), 26).text = "対象モデル";
-            _modelDropdown = CreateModelDropdown(parent, new Vector2(0, 370 * V), new Vector2(900, 70 * V));
+            var modelLabel = CreateText(parent, "ModelLabel", new Vector2(-500, 370 * V), new Vector2(420, 60 * V), 26);
+            modelLabel.text = "対象（ARターゲット・表示モデル）";
+            modelLabel.alignment = TextAnchor.MiddleLeft;
+            _modelDropdown = CreateModelDropdown(parent, new Vector2(50, 370 * V), new Vector2(600, 70 * V));
 
-            CreateText(parent, "ColumnHeaderPos", new Vector2(-390, 300 * V), new Vector2(600, 40 * V), 22).text = "位置（mm / cm）";
-            CreateText(parent, "ColumnHeaderRot", new Vector2(390, 300 * V), new Vector2(600, 40 * V), 22).text = "角度（0.1° / 1°）";
+            // 「拡縮」ラベル(fontSize 30)に合わせて大きめに揃える
+            CreateText(parent, "ColumnHeaderPos", new Vector2(-390, 300 * V), new Vector2(600, 40 * V), 30).text = "位置（mm / cm）";
+            CreateText(parent, "ColumnHeaderRot", new Vector2(390, 300 * V), new Vector2(600, 40 * V), 30).text = "角度（0.1° / 1°）";
 
             // ミスタッチ防止のため行間隔(RowPitch)は旧来の60(=80*V)より50%広い90に設定。
             const float RowPitch = 90f;
@@ -451,6 +454,10 @@ namespace ARSolution
             text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             text.fontSize = fontSize;
             text.color = Color.white;
+            // Box高さ < 行の実際の高さだとVertical Overflow=Truncateで行ごと消えるため、
+            // はみ出しを許容してそのまま描画する（box幅/高さはあくまでレイアウト用の目安値として使う）。
+            text.verticalOverflow = VerticalWrapMode.Overflow;
+            text.horizontalOverflow = HorizontalWrapMode.Overflow;
             return text;
         }
 
