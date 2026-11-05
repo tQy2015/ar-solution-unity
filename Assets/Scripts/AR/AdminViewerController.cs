@@ -30,6 +30,7 @@ namespace ARSolution
         private string administratorPin = "1234";
 
         private GameObject _panel;
+        private GameObject _topPanel;
         private Dropdown _modelDropdown;
         private InputField _versionNameInput;
         private Text _status;
@@ -69,22 +70,67 @@ namespace ARSolution
             openButton.GetComponent<RectTransform>().anchorMin = openButton.GetComponent<RectTransform>().anchorMax = new Vector2(1, 1);
             openButton.onClick.AddListener(Open);
 
+            CreateBuildInfoLabel(canvasObject.transform);
+
+            _topPanel = CreateTopStatusPanel(canvasObject.transform);
             _panel = CreatePanel(canvasObject.transform);
             CreatePanelContents(_panel.transform);
+            _topPanel.SetActive(false);
             _panel.SetActive(false);
+        }
+
+        /// <summary>画面左上にバージョン/ビルド日時を常時表示する（右上は「管理者モード」ボタンの定位置・
+        /// 管理パネルは画面下部のため、どちらとも重ならない）。`Assets/Resources/BuildInfo.txt`は
+        /// `BuildVersionStamp`（Editor専用のIPreprocessBuildWithReport）がビルドのたびに書き換える。</summary>
+        private static void CreateBuildInfoLabel(Transform parent)
+        {
+            var buildInfoAsset = Resources.Load<TextAsset>("BuildInfo");
+            var label = CreateText(parent, "BuildInfo", new Vector2(16, -16), new Vector2(800, 160), 72);
+            label.text = buildInfoAsset != null ? buildInfoAsset.text : "dev-build";
+            label.alignment = TextAnchor.UpperLeft;
+            // legacy UI Textにウェイト指定はないため、不透明度50%で「軽さ」を表現する。
+            label.color = new Color(1f, 1f, 1f, 0.5f);
+            label.raycastTarget = false; // 装飾テキスト。大きな当たり判定でボタンのクリックをブロックしないように
+            var rect = label.GetComponent<RectTransform>();
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, 1);
+        }
+
+        /// <summary>画面上部の帯パネル。ステータス/オフセット表示はここに収容し、
+        /// 画面中央〜下部はモデルが見える状態を保つ（中央に不透明プレートを置かない）。</summary>
+        private GameObject CreateTopStatusPanel(Transform parent)
+        {
+            var panel = new GameObject("Administrator Top Panel", typeof(Image));
+            panel.transform.SetParent(parent, false);
+            var rect = panel.GetComponent<RectTransform>();
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 1f);
+            rect.anchoredPosition = new Vector2(0, -20);
+            rect.sizeDelta = new Vector2(1600, 190);
+            panel.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.7f);
+
+            _status = CreateText(panel.transform, "Status", new Vector2(0, 55), new Vector2(1540, 50), 26);
+            _status.alignment = TextAnchor.MiddleCenter;
+
+            _offset = CreateText(panel.transform, "Offset", new Vector2(0, -25), new Vector2(1540, 100), 24);
+            _offset.alignment = TextAnchor.MiddleCenter;
+
+            return panel;
         }
 
         private void Open()
         {
             // PIN省略中: いずれ隠しコマンドに置き換えるまでの暫定措置。
+            _topPanel.SetActive(true);
             _panel.SetActive(true);
             _status.text = "管理者モード: モデルと位置を調整できます";
+            spawner.SetAxisGuidesVisible(true);
             UpdateOffsetLabel();
         }
 
         private void Close()
         {
+            _topPanel.SetActive(false);
             _panel.SetActive(false);
+            spawner.SetAxisGuidesVisible(false);
         }
 
         private void SelectModel(string id)
@@ -123,7 +169,7 @@ namespace ARSolution
             try
             {
                 var path = AdminConfigurationStore.Save(name, spawner.SelectedModelId, spawner.CaptureModelAdjustments());
-                _status.text = $"設定版を保存しました: {Path.GetFileName(path)}";
+                _status.text = $"保存しました: {path}";
             }
             catch (Exception exception)
             {
@@ -149,33 +195,31 @@ namespace ARSolution
                            $"角度 [°]  X {rotation.x:F1} / Y {rotation.y:F1} / Z {rotation.z:F1}　　拡縮 {scalePercent:F1}%";
         }
 
+        // パネルを画面下へ移動・黒いプレートを縦25%縮小したため、内部レイアウトも全体に0.75倍している。
+        private const float V = 0.75f;
+
         private void CreatePanelContents(Transform parent)
         {
-            _status = CreateText(parent, "Status", new Vector2(0, 560), new Vector2(1560, 60), 28);
-            _status.alignment = TextAnchor.MiddleCenter;
+            CreateText(parent, "ModelLabel", new Vector2(-700, 370 * V), new Vector2(200, 60 * V), 26).text = "対象モデル";
+            _modelDropdown = CreateModelDropdown(parent, new Vector2(0, 370 * V), new Vector2(900, 70 * V));
 
-            _offset = CreateText(parent, "Offset", new Vector2(0, 465), new Vector2(1560, 100), 26);
-            _offset.alignment = TextAnchor.MiddleCenter;
+            CreateText(parent, "ColumnHeaderPos", new Vector2(-390, 300 * V), new Vector2(600, 40 * V), 22).text = "位置（mm / cm）";
+            CreateText(parent, "ColumnHeaderRot", new Vector2(390, 300 * V), new Vector2(600, 40 * V), 22).text = "角度（0.1° / 1°）";
 
-            CreateText(parent, "ModelLabel", new Vector2(-700, 370), new Vector2(200, 60), 26).text = "対象モデル";
-            _modelDropdown = CreateModelDropdown(parent, new Vector2(0, 370), new Vector2(900, 70));
-
-            CreateText(parent, "ColumnHeaderPos", new Vector2(-390, 300), new Vector2(600, 40), 22).text = "位置（mm / cm）";
-            CreateText(parent, "ColumnHeaderRot", new Vector2(390, 300), new Vector2(600, 40), 22).text = "角度（0.1° / 1°）";
-
-            CreateAxisControls(parent, "X", Vector3.right, XAxisColor, 240);
-            CreateAxisControls(parent, "Y", Vector3.up, YAxisColor, 160);
-            CreateAxisControls(parent, "Z", Vector3.forward, ZAxisColor, 80);
+            CreateAxisControls(parent, "X", Vector3.right, XAxisColor, 240 * V);
+            CreateAxisControls(parent, "Y", Vector3.up, YAxisColor, 160 * V);
+            CreateAxisControls(parent, "Z", Vector3.forward, ZAxisColor, 80 * V);
 
             CreateScaleControls(parent, 0);
 
-            _versionNameInput = CreateInput(parent, "設定版名", new Vector2(-360, -80), new Vector2(600, 65), "設定版名");
-            var save = CreateButton(parent, "設定版を保存", new Vector2(260, -80), new Vector2(300, 65));
+            _versionNameInput = CreateInput(parent, "設定版名", new Vector2(-360, -80 * V), new Vector2(600, 65 * V), "設定版名");
+            _versionNameInput.text = "offsetValue";
+            var save = CreateButton(parent, "設定版を保存", new Vector2(260, -80 * V), new Vector2(300, 65 * V));
             save.onClick.AddListener(SaveVersion);
 
-            var setDefault = CreateButton(parent, "現在値をこのモデルの初期値にする", new Vector2(-400, -160), new Vector2(520, 65));
+            var setDefault = CreateButton(parent, "現在値をこのモデルの初期値にする", new Vector2(-400, -160 * V), new Vector2(520, 65 * V));
             setDefault.onClick.AddListener(SetCurrentAsDefault);
-            var reset = CreateButton(parent, "選択モデルを初期位置へ", new Vector2(190, -160), new Vector2(360, 65));
+            var reset = CreateButton(parent, "選択モデルを初期位置へ", new Vector2(190, -160 * V), new Vector2(360, 65 * V));
             reset.onClick.AddListener(() =>
             {
                 spawner.ResetCurrentModelOffset();
@@ -183,7 +227,7 @@ namespace ARSolution
                 spawner.ResetCurrentModelScale();
                 UpdateOffsetLabel();
             });
-            var close = CreateButton(parent, "閉じる", new Vector2(650, -160), new Vector2(220, 65));
+            var close = CreateButton(parent, "閉じる", new Vector2(650, -160 * V), new Vector2(220, 65 * V));
             close.onClick.AddListener(Close);
         }
 
@@ -298,10 +342,10 @@ namespace ARSolution
             strip.transform.SetParent(parent, false);
             var stripRect = strip.GetComponent<RectTransform>();
             stripRect.anchoredPosition = new Vector2(0, y);
-            stripRect.sizeDelta = new Vector2(1560, 80);
+            stripRect.sizeDelta = new Vector2(1560, 80 * V);
             strip.GetComponent<Image>().color = rowColor;
 
-            var label = CreateText(parent, $"AxisLabel_{axisName}", new Vector2(-745, y), new Vector2(70, 70), 34);
+            var label = CreateText(parent, $"AxisLabel_{axisName}", new Vector2(-745, y), new Vector2(70, 70 * V), 34);
             label.alignment = TextAnchor.MiddleCenter;
             label.text = axisName;
             label.fontStyle = FontStyle.Bold;
@@ -321,13 +365,13 @@ namespace ARSolution
 
         private void CreateNudgeButton(Transform parent, string label, Vector2 position, Vector3 amount)
         {
-            var button = CreateButton(parent, label, position, new Vector2(130, 70));
+            var button = CreateButton(parent, label, position, new Vector2(130, 70 * V));
             button.onClick.AddListener(() => Nudge(amount));
         }
 
         private void CreateRotateButton(Transform parent, string label, Vector2 position, Vector3 degrees)
         {
-            var button = CreateButton(parent, label, position, new Vector2(130, 70));
+            var button = CreateButton(parent, label, position, new Vector2(130, 70 * V));
             button.onClick.AddListener(() => NudgeRotation(degrees));
         }
 
@@ -338,10 +382,10 @@ namespace ARSolution
             strip.transform.SetParent(parent, false);
             var stripRect = strip.GetComponent<RectTransform>();
             stripRect.anchoredPosition = new Vector2(0, y);
-            stripRect.sizeDelta = new Vector2(1560, 80);
+            stripRect.sizeDelta = new Vector2(1560, 80 * V);
             strip.GetComponent<Image>().color = new Color(0.4f, 0.32f, 0.08f, 0.55f);
 
-            var label = CreateText(parent, "ScaleLabel", new Vector2(-730, y), new Vector2(120, 70), 30);
+            var label = CreateText(parent, "ScaleLabel", new Vector2(-730, y), new Vector2(120, 70 * V), 30);
             label.alignment = TextAnchor.MiddleCenter;
             label.text = "拡縮";
             label.fontStyle = FontStyle.Bold;
@@ -354,7 +398,7 @@ namespace ARSolution
 
         private void CreateScaleButton(Transform parent, string label, Vector2 position, float percentDelta)
         {
-            var button = CreateButton(parent, label, position, new Vector2(200, 70));
+            var button = CreateButton(parent, label, position, new Vector2(200, 70 * V));
             button.onClick.AddListener(() => NudgeScale(percentDelta));
         }
 
@@ -363,8 +407,16 @@ namespace ARSolution
             var panel = new GameObject("Administrator Panel", typeof(Image));
             panel.transform.SetParent(parent, false);
             var rect = panel.GetComponent<RectTransform>();
-            rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
-            rect.sizeDelta = new Vector2(1700, 1260);
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0f);
+            // 子はパネル矩形の幾何中心(= anchoredPosition.y + 高さ/2)を基準に配置される。
+            // 中心を動かすと上下の内容が「同じ量だけ」一緒に動くため、上端・下端マージンを
+            // 個別に追い込むことはできない（片方を詰めればもう片方が伸びる）。
+            // そのため anchoredPosition=0（パネル下端を画面下端ちょうどに固定）とし、
+            // 高さは最上段（対象モデルのドロップダウン、中心から約+303.75）が収まるよう
+            // 上余白30pxを足した670に設定。閉じるボタン列側には余白が残るが、
+            // 「画面外に出てボタンが押せない」事故よりは安全。
+            rect.sizeDelta = new Vector2(1700, 670);
+            rect.anchoredPosition = new Vector2(0, 0);
             panel.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.88f);
             return panel;
         }
@@ -423,7 +475,7 @@ namespace ARSolution
     public static class AdminConfigurationStore
     {
         [Serializable]
-        private class SavedConfiguration
+        public class SavedConfiguration
         {
             public string selectedModelId;
             public ObjectDetectionSpawner.ModelAdjustment[] offsets;
@@ -441,5 +493,14 @@ namespace ARSolution
             File.WriteAllText(path, json);
             return path;
         }
+
+        /// <summary>保存済みJSONを読み込む。Unity Editorのインスペクター（ContextMenu）からの利用を想定。</summary>
+        public static SavedConfiguration Load(string path)
+        {
+            return JsonUtility.FromJson<SavedConfiguration>(File.ReadAllText(path));
+        }
+
+        public static string VersionsDirectory =>
+            Path.Combine(Application.persistentDataPath, "AdminViewerVersions");
     }
 }

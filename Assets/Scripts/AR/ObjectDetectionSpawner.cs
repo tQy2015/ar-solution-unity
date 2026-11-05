@@ -53,9 +53,11 @@ namespace ARSolution
         private ARTrackedObjectManager _trackedObjectManager;
         private readonly Dictionary<TrackableId, GameObject> _spawnedContent = new();
         private readonly Dictionary<TrackableId, ARAnchor> _spawnedAnchors = new();
+        private readonly Dictionary<TrackableId, GameObject> _axisGuides = new();
         private readonly Dictionary<string, Vector3> _runtimeOffsets = new();
         private readonly Dictionary<string, float> _runtimeScaleMultipliers = new();
         private readonly Dictionary<string, Vector3> _runtimeEulerRotations = new();
+        private bool _axisGuidesVisible;
 
         public IReadOnlyList<ModelDefinition> ModelDefinitions => modelDefinitions;
         public string SelectedModelId => GetSelectedModel().id;
@@ -113,11 +115,12 @@ namespace ARSolution
 
                 if (_spawnedAnchors.TryGetValue(trackedObject.trackableId, out var anchor))
                 {
-                    Destroy(anchor.gameObject); // contentはanchorの子なので道連れに破棄される
+                    Destroy(anchor.gameObject); // content・AxisGuideはanchorの子なので道連れに破棄される
                     _spawnedAnchors.Remove(trackedObject.trackableId);
                 }
 
                 _spawnedContent.Remove(trackedObject.trackableId);
+                _axisGuides.Remove(trackedObject.trackableId);
             }
         }
 
@@ -164,6 +167,55 @@ namespace ARSolution
 
             // DEBUG（ベースライン再確認用・原因判明後に削除）: 前回確実に見えたY軸8分割の虹色表示を復元
             SpawnSegmentedAxis(anchor.transform, Vector3.up, "AxisY");
+
+            if (_axisGuidesVisible) ShowAxisGuide(trackedObject.trackableId, anchor.transform);
+        }
+
+        /// <summary>
+        /// 管理者モードが開いている間だけ、マーカー原点（anchor）基準のXYZガイドを表示する。
+        /// contentの子ではなくanchorの子として生成するため、オフセット調整では一切動かない。
+        /// </summary>
+        public void SetAxisGuidesVisible(bool visible)
+        {
+            _axisGuidesVisible = visible;
+            foreach (var pair in _spawnedAnchors)
+            {
+                if (visible) ShowAxisGuide(pair.Key, pair.Value.transform);
+                else if (_axisGuides.TryGetValue(pair.Key, out var guide) && guide != null) guide.SetActive(false);
+            }
+        }
+
+        private void ShowAxisGuide(TrackableId id, Transform anchorTransform)
+        {
+            if (!_axisGuides.TryGetValue(id, out var guide) || guide == null)
+            {
+                guide = CreateAxisGuide(anchorTransform);
+                _axisGuides[id] = guide;
+            }
+            guide.SetActive(true);
+        }
+
+        private static GameObject CreateAxisGuide(Transform anchorTransform)
+        {
+            var root = new GameObject("AxisGuide");
+            root.transform.SetParent(anchorTransform, false);
+            CreateAxisGuideBar(root.transform, Vector3.right, Color.red, "X");
+            CreateAxisGuideBar(root.transform, Vector3.up, Color.green, "Y");
+            CreateAxisGuideBar(root.transform, Vector3.forward, Color.blue, "Z");
+            return root;
+        }
+
+        private static void CreateAxisGuideBar(Transform parent, Vector3 axis, Color color, string axisName)
+        {
+            const float length = 0.3f;
+            const float thickness = 0.004f;
+            var bar = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            bar.name = $"AxisGuide_{axisName}";
+            bar.transform.SetParent(parent, false);
+            bar.transform.localPosition = axis * (length / 2f);
+            bar.transform.localScale = Vector3.one * thickness + axis * (length - thickness);
+            bar.GetComponent<Renderer>().material.color = color;
+            Destroy(bar.GetComponent<Collider>());
         }
 
         /// <summary>管理画面から表示モデルを切り替える。検出済みの全アンカーに即時反映する。</summary>
@@ -300,6 +352,30 @@ namespace ARSolution
             }
             SelectModel(modelId);
         }
+
+#if UNITY_EDITOR
+        /// <summary>
+        /// 「設定版を保存」で書き出したJSONをインスペクター経由で読み込む。
+        /// ランタイムUIに読み込みボタンを増やす代わりにEditor専用の導線として用意（Play Mode中の確認用）。
+        /// </summary>
+        [ContextMenu("Load Saved Admin Version (JSON)...")]
+        private void LoadSavedAdminVersionFromEditor()
+        {
+            var directory = AdminConfigurationStore.VersionsDirectory;
+            var path = UnityEditor.EditorUtility.OpenFilePanel("設定版JSONを選択", directory, "json");
+            if (string.IsNullOrEmpty(path)) return;
+
+            var saved = AdminConfigurationStore.Load(path);
+            if (saved?.offsets == null || string.IsNullOrEmpty(saved.selectedModelId))
+            {
+                Debug.LogError($"[ObjectDetectionSpawner] JSONの読み込みに失敗しました: {path}");
+                return;
+            }
+
+            ApplyModelAdjustments(saved.offsets, saved.selectedModelId);
+            Debug.Log($"[ObjectDetectionSpawner] 設定版を読み込みました: {System.IO.Path.GetFileName(path)}");
+        }
+#endif
 
         [System.Serializable]
         public struct ModelOffset

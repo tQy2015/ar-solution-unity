@@ -35,8 +35,22 @@ iPad実機で動くビューアーはUnityの`.unity`シーン資産をその場
 6. **選択モデルを初期位置へ**: 位置・角度・拡縮をすべて初期値にリセット。
 7. **設定版を保存**: 選択モデルIDと全モデル分の調整値（位置・拡縮・角度）をJSONとして
    `Application.persistentDataPath/AdminViewerVersions/<名前>.json`に書き出す。
-   同名は上書きしない（例外送出）。**現時点でロード機能のUIは未実装**
-   （`ObjectDetectionSpawner.ApplyModelAdjustments()`はバックエンド側に用意済み）。
+   同名は上書きしない（例外送出）。
+
+## 設定版の読み込み（Unity Editor専用・ランタイムUIなし）
+
+ランタイム（実機・Play Mode）側に読み込みボタンは置かない方針に変更（2026-10-29）。
+代わりに`ObjectDetectionSpawner`コンポーネントのインスペクター右上の歯車メニューから
+**「Load Saved Admin Version (JSON)...」**（`[ContextMenu]`）を実行し、
+`AdminViewerVersions`フォルダ内のJSONファイルを選択して読み込む。
+
+- 実装: `ObjectDetectionSpawner.LoadSavedAdminVersionFromEditor()`（`#if UNITY_EDITOR`で
+  ガード・iOSビルドには含まれない）。`AdminConfigurationStore.Load()`でJSONを
+  `SavedConfiguration`にデシリアライズし、既存の`ApplyModelAdjustments()`をそのまま呼ぶ。
+- Play Mode中に実行すると検出済みアンカーへ即座に反映される。Edit Mode（非Play）中に
+  実行しても値は保持されるが、実行中インスタンスの非シリアライズ辞書に入るだけなので
+  スクリプト再コンパイル（ドメインリロード）で消える——恒久反映には別途「現在値を
+  初期値にする」等での書き戻しが必要（下記の制約参照）。
 
 ## モデルの登録方法
 
@@ -53,7 +67,7 @@ iPad実機で動くビューアーはUnityの`.unity`シーン資産をその場
 ## 既知の制約・未実装
 
 - PINは暫定的に無効化中（隠しコマンド化は未着手）。
-- 「設定版」の保存はできるがロードUIがない（次にやるなら`ApplyModelAdjustments`を呼ぶボタン追加）。
+- 「設定版」の読み込みはEditorインスペクターの`[ContextMenu]`経由のみ（ランタイムUIには実装しない方針）。
 - 「現在値を初期値にする」はセッション内のみ有効。恒久化するには、Editor上のPlay Mode中に
   調整→Editorスクリプトで`.unity`へ書き戻す別ツールが必要（未実装）。
 
