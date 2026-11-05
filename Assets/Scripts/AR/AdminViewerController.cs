@@ -206,20 +206,27 @@ namespace ARSolution
             CreateText(parent, "ColumnHeaderPos", new Vector2(-390, 300 * V), new Vector2(600, 40 * V), 22).text = "位置（mm / cm）";
             CreateText(parent, "ColumnHeaderRot", new Vector2(390, 300 * V), new Vector2(600, 40 * V), 22).text = "角度（0.1° / 1°）";
 
-            CreateAxisControls(parent, "X", Vector3.right, XAxisColor, 240 * V);
-            CreateAxisControls(parent, "Y", Vector3.up, YAxisColor, 160 * V);
-            CreateAxisControls(parent, "Z", Vector3.forward, ZAxisColor, 80 * V);
+            // ミスタッチ防止のため行間隔(RowPitch)は旧来の60(=80*V)より50%広い90に設定。
+            const float RowPitch = 90f;
+            var rowY = 225f - RowPitch; // ColumnHeader(225)の次の行から開始
+            CreateAxisControls(parent, "X", Vector3.right, XAxisColor, rowY);
+            rowY -= RowPitch;
+            CreateAxisControls(parent, "Y", Vector3.up, YAxisColor, rowY);
+            rowY -= RowPitch;
+            CreateAxisControls(parent, "Z", Vector3.forward, ZAxisColor, rowY);
+            rowY -= RowPitch;
+            CreateScaleControls(parent, rowY);
+            rowY -= RowPitch;
 
-            CreateScaleControls(parent, 0);
-
-            _versionNameInput = CreateInput(parent, "設定版名", new Vector2(-360, -80 * V), new Vector2(600, 65 * V), "設定版名");
+            _versionNameInput = CreateInput(parent, "設定版名", new Vector2(-360, rowY), new Vector2(600, 65 * V), "設定版名");
             _versionNameInput.text = "offsetValue";
-            var save = CreateButton(parent, "設定版を保存", new Vector2(260, -80 * V), new Vector2(300, 65 * V));
+            var save = CreateButton(parent, "設定版を保存", new Vector2(260, rowY), new Vector2(300, 65 * V));
             save.onClick.AddListener(SaveVersion);
+            rowY -= RowPitch;
 
-            var setDefault = CreateButton(parent, "現在値をこのモデルの初期値にする", new Vector2(-400, -160 * V), new Vector2(520, 65 * V));
+            var setDefault = CreateButton(parent, "現在値をこのモデルの初期値にする", new Vector2(-400, rowY), new Vector2(520, 65 * V));
             setDefault.onClick.AddListener(SetCurrentAsDefault);
-            var reset = CreateButton(parent, "選択モデルを初期位置へ", new Vector2(190, -160 * V), new Vector2(360, 65 * V));
+            var reset = CreateButton(parent, "選択モデルを初期位置へ", new Vector2(190, rowY), new Vector2(360, 65 * V));
             reset.onClick.AddListener(() =>
             {
                 spawner.ResetCurrentModelOffset();
@@ -227,7 +234,7 @@ namespace ARSolution
                 spawner.ResetCurrentModelScale();
                 UpdateOffsetLabel();
             });
-            var close = CreateButton(parent, "閉じる", new Vector2(650, -160 * V), new Vector2(220, 65 * V));
+            var close = CreateButton(parent, "閉じる", new Vector2(650, rowY), new Vector2(220, 65 * V));
             close.onClick.AddListener(Close);
         }
 
@@ -412,10 +419,8 @@ namespace ARSolution
             // 中心を動かすと上下の内容が「同じ量だけ」一緒に動くため、上端・下端マージンを
             // 個別に追い込むことはできない（片方を詰めればもう片方が伸びる）。
             // そのため anchoredPosition=0（パネル下端を画面下端ちょうどに固定）とし、
-            // 高さは最上段（対象モデルのドロップダウン、中心から約+303.75）が収まるよう
-            // 上余白30pxを足した670に設定。閉じるボタン列側には余白が残るが、
-            // 「画面外に出てボタンが押せない」事故よりは安全。
-            rect.sizeDelta = new Vector2(1700, 670);
+            // 高さは最下段（閉じるボタン列、行間拡大でrowY=-315）が画面内に収まるよう720に設定。
+            rect.sizeDelta = new Vector2(1700, 720);
             rect.anchoredPosition = new Vector2(0, 0);
             panel.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.88f);
             return panel;

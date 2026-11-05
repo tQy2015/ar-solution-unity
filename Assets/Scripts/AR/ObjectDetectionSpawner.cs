@@ -165,9 +165,6 @@ namespace ARSolution
                       $"boundsSize={(combinedBounds.HasValue ? combinedBounds.Value.size.ToString() : "n/a")} " +
                       $"pivotToVisualCenter={pivotToVisualCenter}");
 
-            // DEBUG（ベースライン再確認用・原因判明後に削除）: 前回確実に見えたY軸8分割の虹色表示を復元
-            SpawnSegmentedAxis(anchor.transform, Vector3.up, "AxisY");
-
             if (_axisGuidesVisible) ShowAxisGuide(trackedObject.trackableId, anchor.transform);
         }
 
@@ -464,27 +461,6 @@ namespace ARSolution
                 throw new System.InvalidOperationException("At least one administrator model definition is required.");
             if (string.IsNullOrEmpty(selectedModelId) || !modelDefinitions.Any(model => model.id == selectedModelId))
                 selectedModelId = modelDefinitions[0].id;
-        }
-
-        // DEBUG（ベースライン再確認用・原因判明後に削除）: 軸を0〜3mで8分割し、セグメントごとに色を変える
-        private static void SpawnSegmentedAxis(Transform parent, Vector3 axis, string namePrefix)
-        {
-            const int segments = 8;
-            const float totalLength = 3f;
-            const float segLength = totalLength / segments;
-            const float baseSize = 0.05f;
-            for (var i = 0; i < segments; i++)
-            {
-                var hue = i / (float)segments;
-                var color = Color.HSVToRGB(hue, 1f, 1f);
-                var segGO = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                segGO.name = $"{namePrefix}_seg{i}";
-                segGO.transform.SetParent(parent, false);
-                segGO.transform.localPosition = axis * (segLength * (i + 0.5f));
-                segGO.transform.localScale = Vector3.one * baseSize + axis * (segLength - baseSize);
-                segGO.GetComponent<Renderer>().material.color = color;
-                Destroy(segGO.GetComponent<Collider>());
-            }
         }
     }
 }
