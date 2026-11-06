@@ -47,7 +47,8 @@ namespace ARSolutionEditor
                     id = "bear",
                     label = "Bear",
                     prefab = bear,
-                    defaultOffset = Vector3.zero
+                    defaultOffset = Vector3.zero,
+                    defaultScale = Vector3.one * 2f
                 },
                 new ObjectDetectionSpawner.ModelDefinition
                 {

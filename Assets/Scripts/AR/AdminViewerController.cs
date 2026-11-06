@@ -33,6 +33,8 @@ namespace ARSolution
         private GameObject _panel;
         private GameObject _topPanel;
         private Dropdown _modelDropdown;
+        private Button _previewButton;
+        private Image _previewButtonImage;
         private InputField _versionNameInput;
         private Text _status;
         private Text _offset;
@@ -78,6 +80,7 @@ namespace ARSolution
             _panel = CreatePanel(canvasObject.transform);
             CreatePanelContents(_panel.transform);
             RefreshTargetDropdown(); // 初期状態（表示モデル一覧）を投入
+            UpdatePreviewButtonState();
             _topPanel.SetActive(false);
             _panel.SetActive(false);
         }
@@ -126,6 +129,7 @@ namespace ARSolution
             _status.text = "管理者モード: モデルと位置を調整できます";
             spawner.SetAxisGuidesVisible(true);
             if (_adjustMarker) RefreshTargetDropdown(); // マーカー一覧は開くたびに最新化（検知が増えている可能性）
+            UpdatePreviewButtonState();
             UpdateOffsetLabel();
         }
 
@@ -134,7 +138,48 @@ namespace ARSolution
         {
             _adjustMarker = marker;
             spawner.SetAxisGuideFrame(marker);
+            if (marker && spawner.IsPreviewActive) spawner.HidePreview(); // マーカー調整中は仮表示は無関係なので解除
             RefreshTargetDropdown();
+            UpdatePreviewButtonState();
+        }
+
+        /// <summary>
+        /// 「モデル仮表示」ボタン。対象=表示モデルのときだけ押せる（選択不可/選択可/選択中の3状態）。
+        /// 押した瞬間のARカメラ前方にモデルを仮配置し、実物のマーカーが見つからなくても調整を試せるようにする。
+        /// </summary>
+        private void TogglePreview()
+        {
+            if (spawner.IsPreviewActive)
+            {
+                spawner.HidePreview();
+            }
+            else if (!spawner.ShowPreview())
+            {
+                _status.text = "仮表示に失敗しました（ARカメラが見つかりません）";
+            }
+            UpdatePreviewButtonState();
+            UpdateOffsetLabel();
+        }
+
+        private void UpdatePreviewButtonState()
+        {
+            _previewButton.interactable = !_adjustMarker; // 選択不可: マーカー調整中
+            var label = _previewButton.GetComponentInChildren<Text>();
+            if (!_previewButton.interactable)
+            {
+                label.text = "モデル仮表示";
+                _previewButtonImage.color = ButtonColor;
+            }
+            else if (spawner.IsPreviewActive)
+            {
+                label.text = "仮表示中（解除）"; // 選択中
+                _previewButtonImage.color = new Color(0.2f, 0.7f, 0.3f, 1f);
+            }
+            else
+            {
+                label.text = "モデル仮表示"; // 選択可
+                _previewButtonImage.color = ButtonColor;
+            }
         }
 
         private void RefreshTargetDropdown()
@@ -273,6 +318,10 @@ namespace ARSolution
             modelToggle.onValueChanged.AddListener(isOn => { if (isOn) SetAdjustTarget(false); });
 
             _modelDropdown = CreateTargetDropdown(parent, new Vector2(100, 370 * V), new Vector2(500, 70 * V));
+
+            _previewButton = CreateButton(parent, "モデル仮表示", new Vector2(480, 370 * V), new Vector2(220, 65 * V));
+            _previewButtonImage = _previewButton.GetComponent<Image>();
+            _previewButton.onClick.AddListener(TogglePreview);
 
             // 「拡縮」ラベル(fontSize 30)に合わせて大きめに揃える
             CreateText(parent, "ColumnHeaderPos", new Vector2(LeftBlockX, 270 * V), new Vector2(600, 40 * V), 30).text = "位置";

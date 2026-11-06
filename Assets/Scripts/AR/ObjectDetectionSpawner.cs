@@ -69,6 +69,14 @@ namespace ARSolution
         private string _selectedMarkerName;
         private bool _axisGuideUsesMarkerFrame = true;
 
+        // 仮表示（プレビュー）: 実際の検知を待たずに、押した瞬間のARカメラ前方にモデルを仮配置する。
+        // 実ARAnchorは使わない独立したTransformで、検知済みアンカーの集合には含めない。
+        private GameObject _previewRoot;
+        private GameObject _previewContent;
+        private GameObject _previewGuide;
+
+        public bool IsPreviewActive => _previewRoot != null;
+
         public IReadOnlyList<ModelDefinition> ModelDefinitions => modelDefinitions;
         public string SelectedModelId => GetSelectedModel().id;
         public Vector3 CurrentLocalOffset => GetOffset(SelectedModelId);
@@ -210,6 +218,12 @@ namespace ARSolution
                 if (visible) ShowAxisGuide(id);
                 else if (_axisGuides.TryGetValue(id, out var guide) && guide != null) guide.SetActive(false);
             }
+
+            if (_previewRoot != null)
+            {
+                if (visible) ShowPreviewGuide();
+                else if (_previewGuide != null) _previewGuide.SetActive(false);
+            }
         }
 
         /// <summary>
@@ -221,6 +235,55 @@ namespace ARSolution
             _axisGuideUsesMarkerFrame = useMarkerFrame;
             if (!_axisGuidesVisible) return;
             foreach (var id in new List<TrackableId>(_spawnedAnchors.Keys)) ShowAxisGuide(id);
+            if (_previewRoot != null) ShowPreviewGuide();
+        }
+
+        /// <summary>
+        /// 押した瞬間のARカメラ前方にモデルを仮配置する（実検知を待たずに確認できる仮表示）。
+        /// 「対象=表示モデル」のときだけ呼ばれる想定。再度呼ぶとHidePreview()相当にトグルする側はUI側が判断する。
+        /// </summary>
+        public bool ShowPreview()
+        {
+            if (_previewRoot != null) return true;
+            var arCamera = Camera.main;
+            if (arCamera == null || GetSelectedModel().prefab == null) return false;
+
+            _previewRoot = new GameObject("PreviewAnchor");
+            const float previewDistance = 3f;
+            // モデルの正面(+Z)が調整者側のカメラを向くよう、カメラ前方向きの逆(-forward)を正面にする
+            _previewRoot.transform.SetPositionAndRotation(
+                arCamera.transform.position + arCamera.transform.forward * previewDistance,
+                Quaternion.LookRotation(-arCamera.transform.forward, Vector3.up));
+
+            _previewContent = InstantiateContent(_previewRoot.transform);
+            if (_axisGuidesVisible) ShowPreviewGuide();
+            return true;
+        }
+
+        public void HidePreview()
+        {
+            if (_previewRoot != null) Destroy(_previewRoot);
+            _previewRoot = null;
+            _previewContent = null;
+            _previewGuide = null; // _previewRootの子として道連れに破棄される
+        }
+
+        private void ShowPreviewGuide()
+        {
+            if (_previewRoot == null || _previewContent == null) return;
+            var targetFrame = _axisGuideUsesMarkerFrame ? _previewRoot.transform : _previewContent.transform;
+
+            if (_previewGuide == null)
+            {
+                _previewGuide = CreateAxisGuide(targetFrame);
+            }
+            else if (_previewGuide.transform.parent != targetFrame)
+            {
+                _previewGuide.transform.SetParent(targetFrame, false);
+                _previewGuide.transform.localPosition = Vector3.zero;
+                _previewGuide.transform.localRotation = Quaternion.identity;
+            }
+            _previewGuide.SetActive(true);
         }
 
         private void ShowAxisGuide(TrackableId id)
@@ -255,18 +318,18 @@ namespace ARSolution
 
         private static void CreateAxisGuideBar(Transform parent, Vector3 axis, Color color, string axisName)
         {
-            const float length = 0.3f;
+            const float halfLength = 1.5f; // 旧0.3mの片方向から10倍(3m)・原点から+/-両方向に伸ばすため半分の1.5m
             const float thickness = 0.004f;
             var bar = GameObject.CreatePrimitive(PrimitiveType.Cube);
             bar.name = $"AxisGuide_{axisName}";
             bar.transform.SetParent(parent, false);
-            bar.transform.localPosition = axis * (length / 2f);
-            bar.transform.localScale = Vector3.one * thickness + axis * (length - thickness);
+            bar.transform.localPosition = Vector3.zero; // 原点中心（+/-双方向に伸びる）
+            bar.transform.localScale = Vector3.one * thickness + axis * (halfLength * 2f - thickness);
             bar.GetComponent<Renderer>().material.color = color;
             Destroy(bar.GetComponent<Collider>());
         }
 
-        /// <summary>管理画面から表示モデルを切り替える。検出済みの全アンカーに即時反映する。</summary>
+        /// <summary>管理画面から表示モデルを切り替える。検出済みの全アンカー・仮表示中のプレビューに即時反映する。</summary>
         public bool SelectModel(string modelId)
         {
             EnsureModelDefinitions();
@@ -282,7 +345,22 @@ namespace ARSolution
                 _spawnedContent[pair.Key] = InstantiateContent(markerFrame);
                 if (_axisGuidesVisible && !_axisGuideUsesMarkerFrame) ShowAxisGuide(pair.Key);
             }
+
+            if (_previewContent != null)
+            {
+                Destroy(_previewContent);
+                _previewContent = InstantiateContent(_previewRoot.transform);
+                if (_axisGuidesVisible) ShowPreviewGuide();
+            }
             return true;
+        }
+
+        /// <summary>実際に検出済みのcontentに加え、仮表示中のプレビューcontentも含めて列挙する。</summary>
+        private IEnumerable<Transform> AllModelContentTransforms()
+        {
+            foreach (var content in _spawnedContent.Values)
+                if (content != null) yield return content.transform;
+            if (_previewContent != null) yield return _previewContent.transform;
         }
 
         /// <summary>マーカー基準のローカル座標をメートル単位で移動する。</summary>
@@ -290,20 +368,14 @@ namespace ARSolution
         {
             var id = SelectedModelId;
             _runtimeOffsets[id] = GetOffset(id) + metres;
-            foreach (var content in _spawnedContent.Values)
-            {
-                if (content != null) content.transform.localPosition = _runtimeOffsets[id];
-            }
+            foreach (var t in AllModelContentTransforms()) t.localPosition = _runtimeOffsets[id];
         }
 
         public void ResetCurrentModelOffset()
         {
             var model = GetSelectedModel();
             _runtimeOffsets[model.id] = model.defaultOffset;
-            foreach (var content in _spawnedContent.Values)
-            {
-                if (content != null) content.transform.localPosition = model.defaultOffset;
-            }
+            foreach (var t in AllModelContentTransforms()) t.localPosition = model.defaultOffset;
         }
 
         /// <summary>選択モデルを均一倍率で拡大・縮小する。0以下の倍率にはならない。</summary>
@@ -311,20 +383,16 @@ namespace ARSolution
         {
             var id = SelectedModelId;
             _runtimeScaleMultipliers[id] = Mathf.Max(0.01f, GetScaleMultiplier(id) + multiplierDelta);
-            foreach (var content in _spawnedContent.Values)
-            {
-                if (content != null) content.transform.localScale = GetSelectedModel().defaultScale * _runtimeScaleMultipliers[id];
-            }
+            var scale = GetSelectedModel().defaultScale * _runtimeScaleMultipliers[id];
+            foreach (var t in AllModelContentTransforms()) t.localScale = scale;
         }
 
         public void ResetCurrentModelScale()
         {
             var id = SelectedModelId;
             _runtimeScaleMultipliers[id] = 1f;
-            foreach (var content in _spawnedContent.Values)
-            {
-                if (content != null) content.transform.localScale = GetSelectedModel().defaultScale;
-            }
+            var scale = GetSelectedModel().defaultScale;
+            foreach (var t in AllModelContentTransforms()) t.localScale = scale;
         }
 
         /// <summary>選択モデルをマーカー基準のローカル軸で回転する（単位: 度）。</summary>
@@ -332,20 +400,16 @@ namespace ARSolution
         {
             var id = SelectedModelId;
             _runtimeEulerRotations[id] = GetEulerRotation(id) + degrees;
-            foreach (var content in _spawnedContent.Values)
-            {
-                if (content != null) content.transform.localRotation = Quaternion.Euler(_runtimeEulerRotations[id]);
-            }
+            var rotation = Quaternion.Euler(_runtimeEulerRotations[id]);
+            foreach (var t in AllModelContentTransforms()) t.localRotation = rotation;
         }
 
         public void ResetCurrentModelRotation()
         {
             var model = GetSelectedModel();
             _runtimeEulerRotations[model.id] = model.defaultEulerRotation;
-            foreach (var content in _spawnedContent.Values)
-            {
-                if (content != null) content.transform.localRotation = Quaternion.Euler(model.defaultEulerRotation);
-            }
+            var rotation = Quaternion.Euler(model.defaultEulerRotation);
+            foreach (var t in AllModelContentTransforms()) t.localRotation = rotation;
         }
 
         /// <summary>選択中マーカーをアンカー基準のローカル座標でメートル単位で移動する（マーカーの「正面」較正用）。</summary>

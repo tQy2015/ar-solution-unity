@@ -583,7 +583,7 @@ MonoBehaviour:
     label: Bear
     prefab: {fileID: 919132149155446097, guid: 982daf6ebde7f4c1a92e3bb643a3a99f, type: 3}
     defaultOffset: {x: 0, y: 0, z: 0}
-    defaultScale: {x: 1, y: 1, z: 1}
+    defaultScale: {x: 2, y: 2, z: 2}
     defaultEulerRotation: {x: 0, y: 0, z: 0}
   - id: dummy-sphere
     label: Dummy Sphere
